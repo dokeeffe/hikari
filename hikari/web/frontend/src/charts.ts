@@ -46,7 +46,17 @@ export function renderEnsembleChart(o: Observation) {
     },
     options: {
       animation: false,
-      plugins: { legend: { labels: { color: '#c9d1d9', font: { size: 11 } } } },
+      plugins: {
+        legend: { labels: { color: '#c9d1d9', font: { size: 11 } } },
+        tooltip: {
+          callbacks: {
+            title: items => {
+              const auid = points[items[0]?.dataIndex]?.auid;
+              return auid ? auid.slice(-3) : 'Comparison star';
+            },
+          },
+        },
+      },
       scales: {
         x: { title: { display:true, text:'Instrumental mag', color:'#8b949e', font:{size:11} },
              ticks:{color:'#8b949e'}, grid:{color:'#30363d'} },
@@ -58,12 +68,40 @@ export function renderEnsembleChart(o: Observation) {
 }
 
 export function renderCutout(o: Observation) {
-  const img = element<HTMLImageElement>('cutout-img');
-  const ph  = element('cutout-placeholder');
-  img.style.display = 'none'; ph.textContent = 'Loading…'; ph.style.display = 'block';
-  img.onload  = () => { img.style.display = 'block'; ph.style.display = 'none'; };
-  img.onerror = () => { ph.textContent = 'No cutout available'; };
-  img.src = `/api/observations/${o.id}/cutout`;
+  renderCutoutImage(o.id, 'cutout-img', 'cutout-placeholder', 'cutout');
+
+  const checkStarTitle = element('check-cutout-title');
+  checkStarTitle.textContent = o.check_star_auid
+    ? `Check Star Cutout · ${o.check_star_auid}`
+    : 'Check Star Cutout';
+  renderCutoutImage(
+    o.id,
+    'check-cutout-img',
+    'check-cutout-placeholder',
+    'check-cutout',
+    o.check_star_auid ? 'Loading…' : 'No check star used',
+    Boolean(o.check_star_auid),
+  );
+}
+
+function renderCutoutImage(
+  observationId: number,
+  imageId: string,
+  placeholderId: string,
+  endpoint: string,
+  initialMessage = 'Loading…',
+  loadImage = true,
+): void {
+  const img = element<HTMLImageElement>(imageId);
+  const placeholder = element(placeholderId);
+  img.style.display = 'none';
+  placeholder.textContent = initialMessage;
+  placeholder.style.display = 'block';
+  if (!loadImage) return;
+
+  img.onload = () => { img.style.display = 'block'; placeholder.style.display = 'none'; };
+  img.onerror = () => { placeholder.textContent = 'No cutout available'; };
+  img.src = `/api/observations/${observationId}/${endpoint}`;
 }
 
 

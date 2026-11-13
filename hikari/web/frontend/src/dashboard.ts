@@ -11,6 +11,7 @@ let expandedJobId: number | null = null;
 let currentJobObs: Record<number, Observation[]> = {};
 let pollTimer: number | null = null;
 let selectedObsId: number | null = null;
+let selectedObservation: Observation | null = null;
 let activeRun: Run | null = null;
 export const lastFolderKey = 'hikari.lastFitsFolder';
 
@@ -102,6 +103,7 @@ export async function selectRun(runId: number): Promise<void> {
     expandedJobId = null;
     currentJobObs = {};
     selectedObsId = null;
+    selectedObservation = null;
     activeRun = null;
 
     document.querySelectorAll('.run-item').forEach(el => el.classList.remove('active'));
@@ -261,6 +263,7 @@ export async function toggleJob(jobId: number): Promise<void> {
       // Collapse
       expandedJobId = null;
       selectedObsId = null;
+      selectedObservation = null;
       resetVizPanel();
       const obs = element(`job-obs-${jobId}`);
       if (obs) { obs.classList.remove('open'); obs.innerHTML = ''; }
@@ -271,6 +274,7 @@ export async function toggleJob(jobId: number): Promise<void> {
 
     // Collapse previous
     selectedObsId = null;
+    selectedObservation = null;
     resetVizPanel();
     if (expandedJobId) {
       const prev = element(`job-obs-${expandedJobId}`);
@@ -358,10 +362,13 @@ export async function toggleJob(jobId: number): Promise<void> {
     const jd  = o.julian_date       ? o.julian_date.toFixed(5)      : '—';
     const badge = o.status === 'success'
       ? `<span class="badge badge-success">ok</span>`
-      : `<span class="badge badge-fail">${esc(o.status)}</span>`;
-    const rejectBtn = rejected
+      : `<span class="badge badge-fail" title="${esc(o.error_message || '')}">${esc(o.status)}</span>`;
+    const canAcceptQualityFailure = o.status === 'failed' && o.extra?.quality_failed === true;
+    const rejectBtn = rejected || canAcceptQualityFailure
       ? `<button class="sm primary" onclick="acceptObs(${o.id},event)">Accept</button>`
-      : `<button class="sm danger"  onclick="rejectObs(${o.id},event)">Reject</button>`;
+      : o.status === 'success'
+        ? `<button class="sm danger" onclick="rejectObs(${o.id},event)">Reject</button>`
+        : '—';
 
     let chkCell;
     if (!o.check_star_auid) {
@@ -452,6 +459,7 @@ export async function deleteRun(runId: number): Promise<void> {
       expandedJobId = null;
       currentJobObs = {};
       selectedObsId = null;
+      selectedObservation = null;
       activeRun = null;
       element('detail-panel').innerHTML =
         '<div class="empty" style="padding:32px"><h2 style="font-size:1.1rem; color:var(--text); margin-bottom:12px">Your photometry workflow</h2><p>Choose a FITS folder to get started, then process, review, and export accepted observations.</p></div>';
@@ -511,6 +519,7 @@ export async function clearAllData(): Promise<void> {
       expandedJobId = null;
       currentJobObs = {};
       selectedObsId = null;
+      selectedObservation = null;
       activeRun = null;
       element('detail-panel').innerHTML =
         '<div class="empty" style="padding:32px"><h2 style="font-size:1.1rem; color:var(--text); margin-bottom:12px">Your photometry workflow</h2><p>Choose a FITS folder to get started, then process, review, and export accepted observations.</p></div>';
@@ -521,25 +530,59 @@ export async function clearAllData(): Promise<void> {
 
   // ── Viz panel ───────────────────────────────────────────────────────────────
   function resetVizPanel(): void {
+    closeAnnotatedImage();
     destroyEnsembleChart();
     element('viz-filename').textContent = '';
     element('viz-empty').style.display = 'block';
     element('viz-cards').style.display = 'none';
+    element<HTMLButtonElement>('full-image-open').disabled = true;
   }
 
   function selectObsRow(o: Observation): void {
+    closeAnnotatedImage();
     selectedObsId = o.id;
+    selectedObservation = o;
     document.querySelectorAll('tr.obs-clickable').forEach(tr => tr.classList.remove('obs-selected'));
     const tr = element(`obs-${o.id}`);
     if (tr) tr.classList.add('obs-selected');
 
     element('viz-empty').style.display = 'none';
     element('viz-cards').style.display = 'flex';
+    element<HTMLButtonElement>('full-image-open').disabled = false;
     element('viz-filename').textContent = shortName(o.file_name);
     updateReviewNavigation();
 
     renderEnsembleChart(o);
     renderCutout(o);
+  }
+
+export function openAnnotatedImage(): void {
+    if (!selectedObservation) return;
+    const observation = selectedObservation;
+    const modal = element('annotated-image-modal');
+    const image = element<HTMLImageElement>('annotated-image');
+    const placeholder = element('annotated-image-placeholder');
+    element('annotated-image-title').textContent = shortName(observation.file_name);
+    placeholder.textContent = 'Loading full image…';
+    placeholder.style.display = 'block';
+    image.style.display = 'none';
+    image.onload = () => {
+      image.style.display = 'block';
+      placeholder.style.display = 'none';
+    };
+    image.onerror = () => {
+      placeholder.textContent =
+        'Annotated image unavailable. Reprocess this observation to save star positions.';
+    };
+    image.src = `/api/observations/${observation.id}/annotated-image`;
+    modal.classList.add('open');
+    modal.setAttribute('aria-hidden', 'false');
+  }
+
+export function closeAnnotatedImage(): void {
+    const modal = element('annotated-image-modal');
+    modal.classList.remove('open');
+    modal.setAttribute('aria-hidden', 'true');
   }
 
   function updateReviewNavigation(): void {
@@ -575,6 +618,7 @@ export function initializeDashboard(): void {
   if (rememberedFolder) element<HTMLInputElement>('path-input').value = rememberedFolder;
   initializeDirectoryPicker();
   document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') closeAnnotatedImage();
     if (!expandedJobId || !selectedObsId || event.altKey || event.ctrlKey || event.metaKey) return;
     if ((event.target as HTMLElement).closest('input, textarea, select, button, [contenteditable="true"]')) return;
     if (event.key === 'ArrowLeft') {

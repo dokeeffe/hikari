@@ -69,7 +69,10 @@
   <!-- Column 3: Viz panel -->
   <div class="col-viz">
     <div id="viz-panel">
-      <div id="viz-panel-header">Detail</div>
+      <div id="viz-panel-header">
+        <span>Detail</span>
+        <button id="full-image-open" class="sm" onclick="openAnnotatedImage()" disabled>Full image</button>
+      </div>
       <div id="viz-filename"></div>
       <div id="viz-empty">Click an observation row to see the ensemble fit and target cutout</div>
       <div id="viz-cards" class="viz-cards" style="display:none">
@@ -84,6 +87,13 @@
             <img id="cutout-img" style="display:none" alt="target cutout" />
           </div>
         </div>
+        <div class="viz-card">
+          <h4 id="check-cutout-title">Check Star Cutout</h4>
+          <div id="check-cutout-wrap">
+            <span id="check-cutout-placeholder" class="muted">Loading…</span>
+            <img id="check-cutout-img" style="display:none" alt="check star cutout" />
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -95,6 +105,25 @@
     <div id="settings-content"><div class="empty"><span class="spinner"></span></div></div>
   </div>
 </section>
+
+<div id="annotated-image-modal" aria-hidden="true" onclick="if(event.target===this) closeAnnotatedImage()">
+  <div id="annotated-image-dialog" role="dialog" aria-modal="true" aria-labelledby="annotated-image-title">
+    <div id="annotated-image-header">
+      <h2 id="annotated-image-title">Full FITS image</h2>
+      <button class="sm" onclick="closeAnnotatedImage()" aria-label="Close full image">✕</button>
+    </div>
+    <div id="annotated-image-legend">
+      <span><i class="legend-comparison"></i>Comparison</span>
+      <span><i class="legend-ensemble"></i>Ensemble</span>
+      <span><i class="legend-check"></i>Check star</span>
+      <span><i class="legend-target"></i>Target</span>
+    </div>
+    <div id="annotated-image-content">
+      <span id="annotated-image-placeholder" class="muted">Loading full image…</span>
+      <img id="annotated-image" alt="Full FITS frame annotated with comparison and target stars" />
+    </div>
+  </div>
+</div>
 
 <!-- Directory picker modal -->
 <div id="dir-modal-backdrop">

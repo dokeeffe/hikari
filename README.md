@@ -16,8 +16,8 @@ Hikari processes calibrated FITS images, performs ensemble aperture photometry, 
 | **Source detection** | DAOStarFinder with configurable FWHM and SNR threshold |
 | **Aperture photometry** | Circular aperture + annular sky subtraction, saturation flagging |
 | **Ensemble calibration** | Linear fit across N comparison stars nearest in brightness to target |
-| **Check star selection** | Best brightness-matched non-ensemble star; sacrifices an ensemble slot if needed |
-| **Error estimation** | Check-star residual (preferred) or ensemble fit RMS |
+| **Check star selection** | Best brightness-matched non-ensemble star; tries one alternative if its residual exceeds 0.5 mag |
+| **Error estimation** | Check-star residual (≤0.5 mag) or ensemble fit RMS; frames with no acceptable check star are marked failed for review |
 | **AAVSO output** | Extended Format CSV, downloadable per-run from the web UI or CLI |
 | **Observation history** | SQLite database — all results persisted across sessions |
 | **Web interface** | Trigger runs, live progress, per-frame quality control, CSV export, run notes |

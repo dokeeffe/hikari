@@ -152,6 +152,7 @@ class ObservationSummary(BaseModel):
     status: str
     rejected: bool
     rejection_reason: Optional[str]
+    error_message: Optional[str] = None
     extra: Optional[dict] = None
 
     model_config = {"from_attributes": True}
@@ -526,6 +527,11 @@ def api_accept_observation(obs_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Observation not found")
     obs.rejected = False
     obs.rejection_reason = None
+    extra = dict(obs.extra or {})
+    if obs.magnitude is not None and extra.pop("quality_failed", False):
+        obs.status = "success"
+        obs.error_message = None
+        obs.extra = extra
     db.flush()
     return {"status": "accepted", "id": obs_id}
 
@@ -533,14 +539,42 @@ def api_accept_observation(obs_id: int, db: Session = Depends(get_db)):
 @app.get("/api/observations/{obs_id}/cutout")
 def api_observation_cutout(obs_id: int, db: Session = Depends(get_db)):
     """Return a 120×120 px PNG cutout of the target star from the FITS file."""
+    return _observation_cutout_response(
+        obs_id,
+        db,
+        x_key="target_x",
+        y_key="target_y",
+        missing_coordinates_detail="No target coordinates available",
+    )
+
+
+@app.get("/api/observations/{obs_id}/check-cutout")
+def api_observation_check_cutout(obs_id: int, db: Session = Depends(get_db)):
+    """Return a 120×120 px PNG cutout of the check star from the FITS file."""
+    return _observation_cutout_response(
+        obs_id,
+        db,
+        x_key="check_x",
+        y_key="check_y",
+        missing_coordinates_detail="No check-star coordinates available",
+    )
+
+
+def _observation_cutout_response(
+    obs_id: int,
+    db: Session,
+    x_key: str,
+    y_key: str,
+    missing_coordinates_detail: str,
+) -> Response:
     obs = db.get(ObservationORM, obs_id)
     if not obs:
         raise HTTPException(status_code=404, detail="Observation not found")
     extra = obs.extra or {}
-    x = extra.get("target_x")
-    y = extra.get("target_y")
+    x = extra.get(x_key)
+    y = extra.get(y_key)
     if x is None or y is None:
-        raise HTTPException(status_code=404, detail="No target coordinates available")
+        raise HTTPException(status_code=404, detail=missing_coordinates_detail)
     fits_path = Path(obs.file_name)
     if not fits_path.exists():
         raise HTTPException(status_code=404, detail="FITS file not found")
@@ -564,6 +598,98 @@ def api_observation_cutout(obs_id: int, db: Session = Depends(get_db)):
     buf = BytesIO()
     fig.savefig(buf, format="png", bbox_inches="tight", pad_inches=0)
     plt.close(fig)
+    buf.seek(0)
+    return Response(content=buf.getvalue(), media_type="image/png")
+
+
+@app.get("/api/observations/{obs_id}/annotated-image")
+def api_observation_annotated_image(obs_id: int, db: Session = Depends(get_db)):
+    """Return a full-frame PNG annotated with matched comparison and target stars."""
+    obs = db.get(ObservationORM, obs_id)
+    if not obs:
+        raise HTTPException(status_code=404, detail="Observation not found")
+    chart_stars = (obs.extra or {}).get("chart_stars")
+    if not isinstance(chart_stars, list) or not chart_stars:
+        raise HTTPException(
+            status_code=404,
+            detail="No matched star positions available; reprocess this observation",
+        )
+    if any(
+        not isinstance(star, dict)
+        or not {"auid", "x", "y", "role"} <= star.keys()
+        or star["role"] not in {"comparison", "ensemble", "check", "target"}
+        for star in chart_stars
+    ):
+        raise HTTPException(status_code=422, detail="Invalid matched star positions")
+
+    fits_path = Path(obs.file_name)
+    if not fits_path.exists():
+        raise HTTPException(status_code=404, detail="FITS file not found")
+
+    with astropy_fits.open(str(fits_path)) as hdul:
+        data = hdul[0].data.astype(float)
+    if data.ndim != 2:
+        raise HTTPException(status_code=422, detail="FITS image is not a 2-D frame")
+
+    styles = {
+        "comparison": {"color": "#f0f0f0", "marker": "o", "label": "Comparison"},
+        "ensemble": {"color": "#58a6ff", "marker": "o", "label": "Ensemble"},
+        "check": {"color": "#e3b341", "marker": "*", "label": "Check star"},
+        "target": {"color": "#f85149", "marker": "x", "label": "Target"},
+    }
+
+    fig, ax = plt.subplots(figsize=(12, 9), dpi=120)
+    try:
+        ax.imshow(
+            data,
+            norm=simple_norm(data, stretch="sqrt", percent=99.5),
+            cmap="gray",
+            origin="lower",
+        )
+        for role, style in styles.items():
+            stars = [star for star in chart_stars if star["role"] == role]
+            if not stars:
+                continue
+            ax.scatter(
+                [star["x"] for star in stars],
+                [star["y"] for star in stars],
+                color=style["color"],
+                marker=style["marker"],
+                s=110 if role in {"check", "target"} else 65,
+                linewidths=1.5,
+                label=style["label"],
+            )
+            for star in stars:
+                label = "Target" if role == "target" else str(star["auid"])[-3:]
+                if role == "check":
+                    edge_distance = min(
+                        star["x"],
+                        star["y"],
+                        data.shape[1] - 1 - star["x"],
+                        data.shape[0] - 1 - star["y"],
+                    )
+                    label = f"{label} · {edge_distance:.0f}px to edge"
+                ax.annotate(
+                    label,
+                    (star["x"], star["y"]),
+                    xytext=(5, 5),
+                    textcoords="offset points",
+                    color=style["color"],
+                    fontsize=8,
+                    bbox={"facecolor": "#0d1117", "alpha": 0.7, "edgecolor": "none", "pad": 1},
+                )
+
+        ax.set_xlim(-0.5, data.shape[1] - 0.5)
+        ax.set_ylim(-0.5, data.shape[0] - 0.5)
+        ax.set_xlabel("Image X (pixels)")
+        ax.set_ylabel("Image Y (pixels)")
+        ax.legend(loc="upper right")
+        fig.tight_layout()
+
+        buf = BytesIO()
+        fig.savefig(buf, format="png", bbox_inches="tight", pad_inches=0.1)
+    finally:
+        plt.close(fig)
     buf.seek(0)
     return Response(content=buf.getvalue(), media_type="image/png")
 

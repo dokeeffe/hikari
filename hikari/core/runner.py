@@ -157,27 +157,44 @@ def process_group(
 
     job_id = _save_results(batch_result, vsp_chart.chart_id, settings, run_id=run_id)
 
+    exportable_results = [
+        fr
+        for fr in batch_result.successful
+        if fr.calibrated_magnitude and not fr.calibrated_magnitude.quality_error
+    ]
     aavso_obs = [
         calibrated_to_observation(
-            cal=fr.calibrated_magnitude,  # type: ignore[arg-type]
+            cal=fr.calibrated_magnitude,
             star_name=batch_result.object_name,
             chart_id=vsp_chart.chart_id,
             obs_code=settings.obs_code,
             notes=settings.observer_notes,
         )
-        for fr in batch_result.successful
-        if fr.calibrated_magnitude
+        for fr in exportable_results
     ]
 
-    failed_files = [(str(fr.file_path.name), fr.error or "") for fr in batch_result.failed]
+    quality_failed_results = [
+        fr
+        for fr in batch_result.successful
+        if fr.calibrated_magnitude and fr.calibrated_magnitude.quality_error
+    ]
+    failed_files = [
+        (str(fr.file_path.name), fr.error or "") for fr in batch_result.failed
+    ] + [
+        (str(fr.file_path.name), fr.calibrated_magnitude.quality_error or "")
+        for fr in quality_failed_results
+        if fr.calibrated_magnitude
+    ]
+    n_succeeded = len(exportable_results)
+    n_failed = len(batch_result.failed) + len(quality_failed_results)
 
     return GroupResult(
         object_name=star_name,
         filter=filter_band.value,
-        success=len(batch_result.successful) > 0,
+        success=n_succeeded > 0,
         n_files=n_files,
-        n_succeeded=len(batch_result.successful),
-        n_failed=len(batch_result.failed),
+        n_succeeded=n_succeeded,
+        n_failed=n_failed,
         aavso_obs=aavso_obs,
         job_id=job_id,
         failed_files=failed_files,
@@ -274,6 +291,43 @@ def _save_results(
                     extra["target_instrumental_mag"] = (
                         fr.target_aperture_result.instrumental_magnitude
                     )
+                if cal.check_star_auid:
+                    check_star_result = next(
+                        (
+                            aperture
+                            for aperture in fr.comp_aperture_results
+                            if aperture.auid == cal.check_star_auid
+                        ),
+                        None,
+                    )
+                    if check_star_result:
+                        extra["check_x"] = check_star_result.x
+                        extra["check_y"] = check_star_result.y
+                ensemble_auids = {star.auid for star in fr.ensemble_stars}
+                extra["chart_stars"] = [
+                    {
+                        "auid": star.auid,
+                        "x": star.x,
+                        "y": star.y,
+                        "role": (
+                            "check"
+                            if star.auid == cal.check_star_auid
+                            else "ensemble"
+                            if star.auid in ensemble_auids
+                            else "comparison"
+                        ),
+                    }
+                    for star in fr.all_matched_comps
+                ]
+                extra["chart_stars"].extend(
+                    {
+                        "auid": star.auid,
+                        "x": star.x,
+                        "y": star.y,
+                        "role": "target",
+                    }
+                    for star in fr.all_matched_targets
+                )
                 if fr.ensemble_comps and fr.ensemble_stars:
                     extra["ensemble_points"] = [
                         {
@@ -284,6 +338,8 @@ def _save_results(
                         for ap, ms in zip(fr.ensemble_comps, fr.ensemble_stars)
                         if ap.instrumental_magnitude is not None
                     ]
+                if cal.quality_error:
+                    extra["quality_failed"] = True
                 save_observation(
                     db,
                     {
@@ -302,7 +358,8 @@ def _save_results(
                         "check_star_auid": cal.check_star_auid,
                         "check_star_magnitude": cal.check_star_magnitude,
                         "check_star_published_magnitude": cal.check_star_published_magnitude,
-                        "status": "success",
+                        "status": "failed" if cal.quality_error else "success",
+                        "error_message": cal.quality_error,
                         "extra": extra or None,
                     },
                 )

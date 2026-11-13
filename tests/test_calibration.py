@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from hikari.core.calibration import (
@@ -12,13 +14,10 @@ from hikari.core.calibration import (
 )
 from hikari.core.models import (
     ApertureResult,
-    CalibrationFit,
     FitsMetadata,
     MatchedStar,
     PhotometricFilter,
 )
-from pathlib import Path
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -196,6 +195,66 @@ class TestRunCalibration:
         # c6 (instr=6.5, dist=3.5) is closer to target than c7 (instr=5.0, dist=5.0)
         assert cal.check_star_auid == "c6"
         assert cal.check_star_published_magnitude == 16.5
+
+    def test_bad_check_star_uses_one_better_alternative(self):
+        target = _aperture("target", 10.0)
+        comp_results = [
+            _aperture("c1", 10.2),
+            _aperture("c2", 9.5),
+            _aperture("c3", 10.8),
+            _aperture("c4", 11.5),
+            _aperture("c5", 8.0),
+            _aperture("bad-check", 6.5),
+            _aperture("good-check", 5.0),
+        ]
+        comp_stars = [
+            _star("c1", 20.2),
+            _star("c2", 19.5),
+            _star("c3", 20.8),
+            _star("c4", 21.5),
+            _star("c5", 18.0),
+            _star("bad-check", 12.93),
+            _star("good-check", 15.0),
+        ]
+
+        cal, _, _, _ = run_calibration(
+            comp_results, comp_stars, target, _fits_meta(), ensemble_size=5
+        )
+
+        assert cal.check_star_auid == "good-check"
+        assert cal.magnitude_error == pytest.approx(0.0, abs=1e-10)
+        assert cal.quality_error is None
+
+    def test_bad_check_star_and_alternative_flag_quality_error(self):
+        target = _aperture("target", 10.0)
+        comp_results = [
+            _aperture("c1", 10.2),
+            _aperture("c2", 9.5),
+            _aperture("c3", 10.8),
+            _aperture("c4", 11.5),
+            _aperture("c5", 8.0),
+            _aperture("bad-check", 6.5),
+            _aperture("also-bad", 5.0),
+        ]
+        comp_stars = [
+            _star("c1", 20.2),
+            _star("c2", 19.5),
+            _star("c3", 20.8),
+            _star("c4", 21.5),
+            _star("c5", 18.0),
+            _star("bad-check", 12.93),
+            _star("also-bad", 13.0),
+        ]
+
+        cal, fit, _, _ = run_calibration(
+            comp_results, comp_stars, target, _fits_meta(), ensemble_size=5
+        )
+
+        assert cal.check_star_auid is None
+        assert cal.magnitude_error == pytest.approx(fit.residual_rms)
+        assert cal.quality_error is not None
+        assert "bad-check" in cal.quality_error
+        assert "also-bad" in cal.quality_error
 
     def test_check_star_sacrifice_when_no_non_ensemble(self):
         """When all valid comp stars are in the ensemble, sacrifice one for the check role."""

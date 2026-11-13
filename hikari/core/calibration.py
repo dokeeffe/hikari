@@ -28,6 +28,9 @@ class CalibrationError(Exception):
     """Raised when calibration cannot be performed."""
 
 
+MAX_CHECK_STAR_DIFF_MAG = 0.5
+
+
 def select_ensemble(
     comp_results: list[ApertureResult],
     comp_stars: list[MatchedStar],
@@ -231,36 +234,70 @@ def run_calibration(
         comp_results, comp_stars, target_result, ensemble_size=ensemble_size
     )
 
-    # Pick a check star: best brightness-matched non-ensemble candidate
+    # Check stars are tried in brightness order, with at most one alternative.
     target_mag = target_result.instrumental_magnitude  # already checked non-None above
     ensemble_auids = {r.auid for r in ensemble_results}
     check_pairs = sorted(
         [
             (r, s)
             for r, s in zip(comp_results, comp_stars)
-            if r.auid not in ensemble_auids and r.instrumental_magnitude is not None
+            if (
+                r.auid not in ensemble_auids
+                and r.instrumental_magnitude is not None
+                and not r.saturated
+                and s.published_magnitude is not None
+            )
         ],
         key=lambda pair: abs((pair[0].instrumental_magnitude or 0.0) - target_mag),
     )
 
-    check_result: Optional[ApertureResult] = None
-    check_star: Optional[MatchedStar] = None
-
     if check_pairs:
-        check_result, check_star = check_pairs[0]
+        check_candidates = check_pairs[:2]
     elif len(ensemble_results) > 2:
         # Sacrifice the brightness-closest ensemble star for the check role
-        check_result, check_star = ensemble_results[0], ensemble_stars[0]
+        check_candidates = [(ensemble_results[0], ensemble_stars[0])]
         ensemble_results = ensemble_results[1:]
         ensemble_stars = ensemble_stars[1:]
         logger.debug("No non-ensemble check star available; sacrificed ensemble[0] as check star")
+    else:
+        check_candidates = []
 
     fit = fit_ensemble(ensemble_results, ensemble_stars)
-    cal = calibrate_target(
-        target_result,
-        fit,
-        fits_meta,
-        check_star_result=check_result,
-        check_star=check_star,
-    )
+
+    cal: Optional[CalibratedMagnitude] = None
+    rejected_candidates: list[tuple[str, float]] = []
+    for check_result, check_star in check_candidates:
+        candidate = calibrate_target(
+            target_result,
+            fit,
+            fits_meta,
+            check_star_result=check_result,
+            check_star=check_star,
+        )
+        if candidate.magnitude_error <= MAX_CHECK_STAR_DIFF_MAG:
+            cal = candidate
+            break
+        rejected_candidates.append((check_star.auid, candidate.magnitude_error))
+        logger.warning(
+            "Check star {} differs from ensemble fit by {:.3f} mag; trying next candidate",
+            check_star.auid,
+            candidate.magnitude_error,
+        )
+
+    if cal is None:
+        cal = calibrate_target(target_result, fit, fits_meta)
+        if rejected_candidates:
+            details = ", ".join(
+                f"{auid}: {difference:.3f} mag" for auid, difference in rejected_candidates
+            )
+            cal = cal.model_copy(
+                update={
+                    "quality_error": (
+                        f"No check star agreed with the ensemble fit within "
+                        f"{MAX_CHECK_STAR_DIFF_MAG:.1f} mag ({details})"
+                    )
+                }
+            )
+            logger.error("{}", cal.quality_error)
+
     return cal, fit, ensemble_results, ensemble_stars

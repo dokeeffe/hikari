@@ -27,6 +27,7 @@ export interface Job {
 }
 
 export interface EnsemblePoint {
+  auid: string;
   instrumental_mag: number;
   published_mag: number;
 }
@@ -34,6 +35,7 @@ export interface EnsemblePoint {
 export interface ObservationExtra {
   ensemble_points?: EnsemblePoint[];
   target_instrumental_mag?: number | null;
+  quality_failed?: boolean;
 }
 
 export interface Observation {
@@ -56,6 +58,7 @@ export interface Observation {
   status: string;
   rejected: boolean;
   rejection_reason: string | null;
+  error_message?: string | null;
   extra?: ObservationExtra | null;
 }
 

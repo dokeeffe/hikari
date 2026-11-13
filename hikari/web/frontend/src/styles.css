@@ -252,6 +252,7 @@
       padding: 10px 16px; border-bottom: 1px solid var(--border);
       font-weight: 600; font-size: 0.85rem; text-transform: uppercase;
       letter-spacing: 0.05em; color: var(--muted);
+      display: flex; align-items: center; justify-content: space-between;
     }
     #viz-filename {
       font-size: 0.8rem; color: var(--muted); padding: 8px 16px;
@@ -262,9 +263,41 @@
     .viz-cards { padding: 12px; display: flex; flex-direction: column; gap: 12px; }
     .viz-card { background: #0d1117; border: 1px solid var(--border); border-radius: 6px; padding: 12px; }
     .viz-card h4 { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 10px; }
-    #cutout-wrap { display: flex; align-items: center; justify-content: center; min-height: 120px; }
-    #cutout-img { max-width: 100%; image-rendering: pixelated; }
-    #cutout-placeholder { color: var(--muted); font-size: 0.8rem; }
+    #cutout-wrap, #check-cutout-wrap { display: flex; align-items: center; justify-content: center; min-height: 120px; }
+    #cutout-img, #check-cutout-img { max-width: 100%; image-rendering: pixelated; }
+    #cutout-placeholder, #check-cutout-placeholder { color: var(--muted); font-size: 0.8rem; }
+
+    #annotated-image-modal {
+      display: none; position: fixed; inset: 0; z-index: 200;
+      background: #000c; align-items: center; justify-content: center; padding: 20px;
+    }
+    #annotated-image-modal.open { display: flex; }
+    #annotated-image-dialog {
+      width: min(1400px, 96vw); max-height: 94vh; display: flex; flex-direction: column;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+    }
+    #annotated-image-header {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 10px 16px; border-bottom: 1px solid var(--border);
+    }
+    #annotated-image-header h2 {
+      font-size: 0.9rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    #annotated-image-legend {
+      display: flex; flex-wrap: wrap; gap: 14px; padding: 8px 16px;
+      color: var(--muted); font-size: 0.75rem;
+    }
+    #annotated-image-legend span { display: inline-flex; align-items: center; gap: 5px; }
+    #annotated-image-legend i { width: 10px; height: 10px; border: 2px solid currentColor; border-radius: 50%; }
+    #annotated-image-legend .legend-comparison { color: #f0f0f0; }
+    #annotated-image-legend .legend-ensemble { color: #58a6ff; }
+    #annotated-image-legend .legend-check { color: #e3b341; border-radius: 0; transform: rotate(45deg); }
+    #annotated-image-legend .legend-target { color: #f85149; border-radius: 0; }
+    #annotated-image-content {
+      flex: 1; min-height: 120px; overflow: auto; display: flex; align-items: center; justify-content: center;
+      background: #000; color: var(--muted); padding: 8px;
+    }
+    #annotated-image { max-width: 100%; max-height: calc(94vh - 105px); object-fit: contain; }
 
     /* ── Directory picker modal ── */
     #dir-modal-backdrop {

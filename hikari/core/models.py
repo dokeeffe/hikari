@@ -162,6 +162,7 @@ class CalibratedMagnitude(BaseModel):
     check_star_auid: Optional[str] = None
     check_star_magnitude: Optional[float] = None
     check_star_published_magnitude: Optional[float] = None
+    quality_error: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
