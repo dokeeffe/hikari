@@ -26,6 +26,10 @@ def test_load_settings_reads_current_directory_hikari_toml(tmp_path, monkeypatch
     assert settings.web_port == HikariSettings().web_port
 
 
+def test_default_web_port_is_8181():
+    assert HikariSettings().web_port == 8181
+
+
 def test_load_settings_requires_current_directory_hikari_toml(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "hikari.yaml").write_text('obs_code: "YAML"\n')
@@ -42,7 +46,7 @@ def test_write_default_config_creates_current_directory_file(tmp_path, monkeypat
     assert (tmp_path / "hikari.toml").is_file()
     settings = load_settings()
     assert settings.aperture_radius == HikariSettings().aperture_radius
-    assert settings.web_port == HikariSettings().web_port
+    assert settings.web_port == 8181
 
 
 def test_save_settings_round_trips_all_settings(tmp_path, monkeypatch):

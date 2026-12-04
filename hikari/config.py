@@ -63,7 +63,7 @@ class HikariSettings(BaseModel):
 
     # --- Web dashboard ---
     web_host: str = Field(default="127.0.0.1", description="Web dashboard host")
-    web_port: int = Field(default=8765, description="Web dashboard port")
+    web_port: int = Field(default=8181, description="Web dashboard port")
 
     # --- Caching ---
     cache_dir: Path | None = Field(

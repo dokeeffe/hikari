@@ -43,13 +43,34 @@ uv sync
 
 The web dashboard source is in `hikari/web/frontend/` and uses Vite and TypeScript. Run `npm run build` after changing the frontend and before running or packaging Hikari; the compiled files are written to `hikari/web/static/` and included in the Python package.
 
-For frontend development, start the FastAPI dashboard as usual and run `npm run dev` in another terminal. Vite serves the frontend and proxies `/api` requests to `http://127.0.0.1:8765`.
+For frontend development, start the FastAPI dashboard as usual and run `npm run dev` in another terminal. Vite serves the frontend and proxies `/api` requests to `http://127.0.0.1:8181`.
 
 The `hikari` command is then available via:
 
 ```bash
 uv run hikari --help
 ```
+
+### Run as a user service (Linux)
+
+From the Hikari project directory, install the user-level systemd service:
+
+```bash
+./install.sh
+```
+
+The installer installs the Python dependencies, creates `hikari.toml` only if it is missing, and enables and starts `hikari.service`. Existing configuration is preserved. The dashboard is available at <http://127.0.0.1:8181> by default.
+
+Manage the service with:
+
+```bash
+systemctl --user status hikari.service
+systemctl --user restart hikari.service
+systemctl --user stop hikari.service
+systemctl --user disable --now hikari.service
+```
+
+To have the user service start at boot even before you log in, enable lingering for your account with `loginctl enable-linger "$USER"`.
 
 ---
 
@@ -66,7 +87,7 @@ uv run hikari config
 
 ```bash
 uv run hikari dashboard
-# Open http://127.0.0.1:8765
+# Open http://127.0.0.1:8181
 ```
 
 From the web interface you can:
@@ -139,7 +160,7 @@ The target's calibrated magnitude is derived by evaluating this polynomial at it
 
 ```bash
 uv run hikari dashboard
-# Open http://127.0.0.1:8765
+# Open http://127.0.0.1:8181
 ```
 
 ### Layout
@@ -201,7 +222,7 @@ database_url = "sqlite:////Users/you/.local/share/hikari/hikari.db"
 
 [web]
 host = "127.0.0.1"
-port = 8765
+port = 8181
 ```
 
 ---
@@ -244,7 +265,7 @@ CLI        →  AAVSO CSV written to output_dir/
 ```
 hikari run       PATH    Auto-detect targets from FITS headers and reduce all groups
 hikari reduce    PATH    Reduce files for a specific star + filter
-hikari dashboard         Start the web interface (default: http://127.0.0.1:8765)
+hikari dashboard         Start the web interface (default: http://127.0.0.1:8181)
 hikari config            Write a default hikari.toml config file
 hikari jobs              List recent batch jobs from the database
 hikari clear             Delete all data from the database

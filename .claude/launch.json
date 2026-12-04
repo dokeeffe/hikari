@@ -4,8 +4,8 @@
     {
       "name": "hikari-dashboard",
       "runtimeExecutable": "/Users/dokeeffe/.local/bin/uv",
-      "runtimeArgs": ["run", "uvicorn", "hikari.web.app:app", "--host", "127.0.0.1", "--port", "8765"],
-      "port": 8765
+      "runtimeArgs": ["run", "uvicorn", "hikari.web.app:app", "--host", "127.0.0.1", "--port", "8181"],
+      "port": 8181
     }
   ]
 }
