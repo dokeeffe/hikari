@@ -24,16 +24,17 @@ fi
 
 mkdir -p "$UNIT_DIR"
 
-systemd_quote() {
+systemd_escape_path() {
     local value="$1"
-    value="${value//\\/\\\\}"
-    value="${value//\"/\\\"}"
+    value="${value//\\/\\x5c}"
+    value="${value// /\\x20}"
+    value="${value//\"/\\x22}"
     value="${value//%/%%}"
-    printf '"%s"' "$value"
+    printf '%s' "$value"
 }
 
-PROJECT_DIR_UNIT="$(systemd_quote "$PROJECT_DIR")"
-HIKARI_BIN_UNIT="$(systemd_quote "$PROJECT_DIR/.venv/bin/hikari")"
+PROJECT_DIR_UNIT="$(systemd_escape_path "$PROJECT_DIR")"
+HIKARI_BIN_UNIT="$(systemd_escape_path "$PROJECT_DIR/.venv/bin/hikari")"
 
 cat > "$UNIT_DIR/hikari.service" <<UNIT
 [Unit]
