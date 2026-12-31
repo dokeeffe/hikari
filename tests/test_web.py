@@ -207,6 +207,73 @@ def test_transformation_job_detail_reports_fit_star_count():
     assert detail.n_stars == 13
 
 
+def test_save_transformation_coefficients_preserves_apply_toggle(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    web_app.save_settings(HikariSettings(apply_transform_coefficients=True))
+    stars = []
+    for color in range(4):
+        published_v = 10.0
+        published_b = published_v + color
+        stars.append(
+            SimpleNamespace(
+                included=True,
+                excluded=False,
+                published_b=published_b,
+                published_v=published_v,
+                instrumental_b=published_b - (0.50149 * color + 0.2),
+                instrumental_v=published_v - (0.25467 * color + 0.1),
+            )
+        )
+    stars.append(
+        SimpleNamespace(
+            included=True,
+            excluded=True,
+            published_b=14.0,
+            published_v=10.0,
+            instrumental_b=-100.0,
+            instrumental_v=100.0,
+        )
+    )
+    job = SimpleNamespace(status="complete", stars=stars)
+    db = SimpleNamespace(get=lambda model, job_id: job)
+
+    result = web_app.api_save_transformation_coefficients(7, db=db)
+    saved_settings = load_settings()
+
+    assert result["coefficients"]["tv_bv"] == pytest.approx(0.255)
+    assert result["coefficients"]["tb_bv"] == pytest.approx(0.501)
+    assert result["coefficients"]["tbv"] == pytest.approx(1.328)
+    assert saved_settings.tv_bv == pytest.approx(0.255)
+    assert saved_settings.tb_bv == pytest.approx(0.501)
+    assert saved_settings.tbv == pytest.approx(1.328)
+    assert saved_settings.apply_transform_coefficients is True
+
+
+def test_save_transformation_coefficients_rejects_zero_tbv_slope(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    web_app.save_settings(HikariSettings(tbv=2.0))
+    stars = [
+        SimpleNamespace(
+            included=True,
+            excluded=False,
+            published_b=10.0 + color,
+            published_v=10.0,
+            instrumental_b=9.0 + color,
+            instrumental_v=9.0 + color,
+        )
+        for color in range(3)
+    ]
+    job = SimpleNamespace(status="complete", stars=stars)
+    db = SimpleNamespace(get=lambda model, job_id: job)
+
+    with pytest.raises(HTTPException) as exc_info:
+        web_app.api_save_transformation_coefficients(7, db=db)
+
+    assert exc_info.value.status_code == 400
+    assert "zero or non-finite" in exc_info.value.detail
+    assert load_settings().tbv == pytest.approx(2.0)
+
+
 def test_transformation_tg_export_contains_active_instrumental_magnitudes(monkeypatch):
     stars = [
         SimpleNamespace(

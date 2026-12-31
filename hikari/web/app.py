@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import datetime
+import math
 import shutil
 import threading
 from contextlib import asynccontextmanager
@@ -693,6 +694,100 @@ def api_regenerate_transformation(job_id: int, db: Session = Depends(get_db)):
     job.intercept_uncertainty = fit.intercept_uncertainty
     db.flush()
     return {"status": "regenerated", "n_stars": fit.n_stars}
+
+
+@app.post("/api/transformation/jobs/{job_id}/save-coefficients")
+def api_save_transformation_coefficients(
+    job_id: int, db: Session = Depends(get_db)
+) -> dict[str, object]:
+    """Save the transformation coefficients without changing the apply toggle."""
+    job = db.get(TransformationJobORM, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Transformation job not found")
+    if job.status != "complete":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Transformation job is {job.status}; wait for it to complete",
+        )
+
+    usable: list[tuple[TransformationStarORM, float, float]] = []
+    for star in job.stars:
+        instrumental_b = star.instrumental_b
+        instrumental_v = star.instrumental_v
+        if (
+            star.included
+            and not star.excluded
+            and instrumental_b is not None
+            and instrumental_v is not None
+        ):
+            usable.append((star, instrumental_b, instrumental_v))
+
+    colors = [star.published_b - star.published_v for star, _, _ in usable]
+    if len(usable) < 3 or len(set(colors)) < 2:
+        raise HTTPException(
+            status_code=400,
+            detail="At least 3 usable, non-excluded stars with different B−V values are required",
+        )
+
+    try:
+        tv_fit = _fit_transformation(
+            colors,
+            [
+                star.published_v - instrumental_v
+                for star, _, instrumental_v in usable
+            ],
+        )
+        tb_fit = _fit_transformation(
+            colors,
+            [
+                star.published_b - instrumental_b
+                for star, instrumental_b, _ in usable
+            ],
+        )
+        tbv_fit = _fit_transformation(
+            colors,
+            [
+                instrumental_b - instrumental_v
+                for _, instrumental_b, instrumental_v in usable
+            ],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if not math.isfinite(tbv_fit.slope) or tbv_fit.slope == 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Tbv cannot be calculated from a zero or non-finite instrumental b−v fit slope",
+        )
+    try:
+        tbv_coefficient = 1.0 / tbv_fit.slope
+    except OverflowError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Tbv cannot be calculated from the instrumental b−v fit slope",
+        ) from exc
+    if not math.isfinite(tbv_coefficient):
+        raise HTTPException(
+            status_code=400,
+            detail="Tbv cannot be calculated from the instrumental b−v fit slope",
+        )
+
+    coefficients = {
+        "tv_bv": round(tv_fit.slope, 3),
+        "tb_bv": round(tb_fit.slope, 3),
+        "tbv": round(tbv_coefficient, 3),
+    }
+    settings = load_settings()
+    updated_settings = settings.model_copy(
+        update=coefficients
+    )
+    config_path = save_settings(updated_settings)
+    logger.info("Saved transformation coefficients from job {} to {}", job_id, config_path)
+    return {
+        "status": "saved",
+        "config_path": str(config_path),
+        "coefficients": coefficients,
+    }
 
 
 @app.get("/api/transformation/jobs/{job_id}/image")

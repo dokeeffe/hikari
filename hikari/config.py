@@ -35,6 +35,21 @@ class HikariSettings(BaseModel):
     )
     linear_limit: float = Field(default=60000.0, description="ADU limit for linearity check")
 
+    # --- Transformation coefficients ---
+    tv_bv: float | None = Field(
+        default=None, description="V-band transformation slope for B-V"
+    )
+    tb_bv: float | None = Field(
+        default=None, description="B-band transformation slope for B-V"
+    )
+    tbv: float | None = Field(
+        default=None, description="Instrumental b-v versus standard B-V slope"
+    )
+    apply_transform_coefficients: bool = Field(
+        default=False,
+        description="Whether transformation coefficients should be applied to photometry",
+    )
+
     # --- Comparison star selection ---
     brightest_comp_star: float = Field(
         default=7.0, description="Brightest allowed comparison star (mag)"
@@ -152,6 +167,25 @@ def _serialize_settings(settings: HikariSettings) -> str:
             f"ensemble_size = {values['ensemble_size']}           # ensemble stars",
             f"linear_limit = {values['linear_limit']}             # ADU linearity limit",
             "",
+            "[transformation]",
+            "# Transformation slopes; saved from the Transform page.",
+            *(
+                [f"tv_bv = {values['tv_bv']}"]
+                if values["tv_bv"] is not None
+                else []
+            ),
+            *(
+                [f"tb_bv = {values['tb_bv']}"]
+                if values["tb_bv"] is not None
+                else []
+            ),
+            *(
+                [f"tbv = {values['tbv']}"]
+                if values["tbv"] is not None
+                else []
+            ),
+            f"apply_transform_coefficients = {str(values['apply_transform_coefficients']).lower()}",
+            "",
             "[comparison_stars]",
             f"brightest_comp_star = {values['brightest_comp_star']}",
             f"dimmest_comp_star = {values['dimmest_comp_star']}",
@@ -213,6 +247,13 @@ fwhm = {settings.fwhm}                            # pixels (for source detection
 source_snr = {settings.source_snr}                # detection threshold (sigma)
 ensemble_size = {settings.ensemble_size}           # comparison stars in ensemble fit
 linear_limit = {settings.linear_limit}            # ADU linearity limit
+
+[transformation]
+# Slopes can be saved from the Transform page after completing a fit.
+# tv_bv =
+# tb_bv =
+# tbv =
+apply_transform_coefficients = {str(settings.apply_transform_coefficients).lower()}
 
 [comparison_stars]
 brightest_comp_star = {settings.brightest_comp_star}

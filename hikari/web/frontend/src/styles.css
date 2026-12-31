@@ -253,6 +253,7 @@
       border-radius: 5px; padding: 7px 9px; color: var(--text);
       font: 0.82rem var(--font);
     }
+    .setting-field input[type="checkbox"] { width: auto; align-self: flex-start; }
     .setting-field textarea { min-height: 72px; resize: vertical; }
     .settings-actions { display: flex; align-items: center; gap: 10px; padding-top: 4px; }
     @media (max-width: 700px) {

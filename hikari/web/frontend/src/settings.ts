@@ -6,8 +6,9 @@ type SettingField = {
   key: keyof HikariSettings;
   label: string;
   help: string;
-  type?: 'text' | 'textarea' | 'number' | 'list';
+  type?: 'text' | 'textarea' | 'number' | 'list' | 'checkbox';
   step?: string;
+  nullable?: boolean;
 };
 
 const settingsSections: { title: string; fields: SettingField[] }[] = [
@@ -23,6 +24,12 @@ const settingsSections: { title: string; fields: SettingField[] }[] = [
     { key: 'source_snr', label: 'Source SNR', help: 'Source detection threshold in sigma.', type: 'number', step: 'any' },
     { key: 'ensemble_size', label: 'Ensemble size', help: 'Number of comparison stars in the ensemble.', type: 'number', step: '1' },
     { key: 'linear_limit', label: 'Linearity limit', help: 'ADU threshold used to flag saturation.', type: 'number', step: 'any' },
+  ] },
+  { title: 'Transformation coefficients', fields: [
+    { key: 'tv_bv', label: 'Tv_bv', help: 'Slope of V − v versus B−V; save it from a completed Transform job.', type: 'number', step: 'any', nullable: true },
+    { key: 'tb_bv', label: 'Tb_bv', help: 'Slope of B − b versus B−V; save it from a completed Transform job.', type: 'number', step: 'any', nullable: true },
+    { key: 'tbv', label: 'Tbv', help: 'Reciprocal of the slope of instrumental b−v versus standard B−V; save it from a completed Transform job.', type: 'number', step: 'any', nullable: true },
+    { key: 'apply_transform_coefficients', label: 'Apply transform coefficients to photometry', help: 'Preference only; enabling this does not yet apply the coefficients during photometry.', type: 'checkbox' },
   ] },
   { title: 'Comparison stars', fields: [
     { key: 'brightest_comp_star', label: 'Brightest comparison star', help: 'Brightest permitted catalog magnitude.', type: 'number', step: 'any' },
@@ -70,7 +77,9 @@ export async function loadSettingsForm(): Promise<void> {
 
 function settingField(field: SettingField, value: HikariSettings[SettingField['key']]): string {
   const id = `setting-${field.key}`;
-  const content = field.type === 'textarea' || field.type === 'list'
+  const content = field.type === 'checkbox'
+    ? `<input id="${id}" type="checkbox"${value ? ' checked' : ''}>`
+    : field.type === 'textarea' || field.type === 'list'
     ? `<textarea id="${id}" ${field.type === 'list' ? 'data-setting-list="true"' : ''}>${esc(field.type === 'list' ? (value as string[]).join('\n') : value)}</textarea>`
     : `<input id="${id}" type="${field.type || 'text'}" value="${esc(value)}"${field.step ? ` step="${field.step}"` : ''}>`;
   return `<div class="setting-field">
@@ -87,8 +96,12 @@ export async function saveSettings(event: SubmitEvent): Promise<void> {
   for (const section of settingsSections) {
     for (const field of section.fields) {
       const input = element<HTMLInputElement | HTMLTextAreaElement>(`setting-${field.key}`);
-      if (field.type === 'number') {
-        settings[field.key] = Number(input.value);
+      if (field.type === 'checkbox') {
+        settings[field.key] = element<HTMLInputElement>(`setting-${field.key}`).checked;
+      } else if (field.type === 'number') {
+        settings[field.key] = field.nullable && !input.value.trim()
+          ? null
+          : Number(input.value);
       } else if (field.type === 'list') {
         settings[field.key] = input.value.split('\n').map(s => s.trim()).filter(Boolean);
       } else if (field.key === 'cache_dir') {

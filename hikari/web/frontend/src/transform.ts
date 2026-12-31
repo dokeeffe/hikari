@@ -338,6 +338,10 @@ function renderJob(job: TransformationJob): void {
         Exclude selected star
       </button>
       <button class="primary" onclick="regenerateTransform()">Regenerate plot</button>
+      <button class="primary" onclick="saveTransformCoefficients()"
+              title="Save Tv_bv and Tb_bv as fit slopes and Tbv as the reciprocal fit slope, without changing the apply toggle.">
+        Save coefficients to settings
+      </button>
       <button class="primary" onclick="downloadTransformTg()">Export for TG</button>
       <button class="danger" onclick="deleteTransform()" style="margin-left:auto">Delete Run</button>
     </div>`;
@@ -1033,6 +1037,19 @@ export async function regenerateTransform(): Promise<void> {
   }
 }
 
+export async function saveTransformCoefficients(): Promise<void> {
+  if (currentJobId === null) return;
+  try {
+    const result = await api<{
+      config_path: string;
+      coefficients: { tv_bv: number; tb_bv: number; tbv: number };
+    }>(`/api/transformation/jobs/${currentJobId}/save-coefficients`, { method: 'POST' });
+    toast(`Transformation coefficients saved to ${result.config_path}`);
+  } catch (error) {
+    toast(errorMessage(error), true);
+  }
+}
+
 export async function downloadTransformTg(): Promise<void> {
   if (currentJobId === null) return;
   try {
@@ -1081,6 +1098,7 @@ Object.assign(window, {
   downloadTransformTg,
   previewTransform,
   regenerateTransform,
+  saveTransformCoefficients,
   selectTransformJob,
   showTransform,
   startTransform,

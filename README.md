@@ -214,6 +214,13 @@ dimmest_comp_star = 17.0
 field_of_view = 18.5              # arcminutes (VSP query radius)
 excluded_auids = []               # AUIDs to permanently exclude
 
+[transformation]
+# Coefficients are optional; save them from a completed job in the Transform page.
+# tv_bv =
+# tb_bv =
+# tbv =
+apply_transform_coefficients = false
+
 [output]
 output_dir = "~/Downloads"        # used by CLI CSV output
 
@@ -224,6 +231,12 @@ database_url = "sqlite:////Users/you/.local/share/hikari/hikari.db"
 host = "127.0.0.1"
 port = 8181
 ```
+
+The Transform page’s **Save coefficients to settings** action saves `Tv_bv` and
+`Tb_bv` as fit slopes and `Tbv` as the reciprocal of the instrumental `b−v`
+versus standard `B−V` fit slope, without changing the apply toggle.
+The toggle is currently stored as a preference; applying the coefficients to
+photometry is not implemented yet.
 
 ---
 
@@ -364,7 +377,13 @@ exposure for each standard star, and fits:
 
 ```text
 measured b-v = slope × (published B-V) + intercept
+Tbv = 1 / slope
 ```
+
+The magnitude coefficients `Tv_bv` and `Tb_bv` are saved as the slopes of
+`V − v` and `B − b` versus `B−V`, respectively. Saved values are rounded to
+three decimal places. A zero or non-finite `b−v` fit slope cannot produce a
+valid `Tbv` and is rejected.
 
 The fit and per-star measurements are persisted in the database and can be
 exported as a TG/AIP4WIN semicolon-delimited file for use with AAVSO Transform

@@ -47,6 +47,10 @@ def test_write_default_config_creates_current_directory_file(tmp_path, monkeypat
     settings = load_settings()
     assert settings.aperture_radius == HikariSettings().aperture_radius
     assert settings.web_port == 8181
+    assert settings.tv_bv is None
+    assert settings.tb_bv is None
+    assert settings.tbv is None
+    assert settings.apply_transform_coefficients is False
 
 
 def test_save_settings_round_trips_all_settings(tmp_path, monkeypatch):
@@ -61,6 +65,10 @@ def test_save_settings_round_trips_all_settings(tmp_path, monkeypatch):
         source_snr=3.0,
         ensemble_size=7,
         linear_limit=55000.0,
+        tv_bv=0.12,
+        tb_bv=0.23,
+        tbv=0.34,
+        apply_transform_coefficients=True,
         brightest_comp_star=8.0,
         dimmest_comp_star=16.0,
         field_of_view=21.0,
@@ -77,3 +85,15 @@ def test_save_settings_round_trips_all_settings(tmp_path, monkeypatch):
     assert saved_path == tmp_path / "hikari.toml"
     assert "# pixels" in saved_path.read_text()
     assert load_settings() == original
+
+
+def test_save_settings_leaves_blank_transformation_coefficients_unset(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    save_settings(HikariSettings())
+
+    content = (tmp_path / "hikari.toml").read_text()
+    assert "tv_bv =" not in content
+    assert "tb_bv =" not in content
+    assert "tbv =" not in content
+    assert load_settings().tv_bv is None

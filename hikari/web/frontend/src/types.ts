@@ -72,6 +72,10 @@ export interface HikariSettings {
   source_snr: number;
   ensemble_size: number;
   linear_limit: number;
+  tv_bv: number | null;
+  tb_bv: number | null;
+  tbv: number | null;
+  apply_transform_coefficients: boolean;
   brightest_comp_star: number;
   dimmest_comp_star: number;
   field_of_view: number;
