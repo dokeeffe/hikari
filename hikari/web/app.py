@@ -6,15 +6,17 @@ enabling monitoring of batch jobs and browsing observation history.
 
 from __future__ import annotations
 
+import csv
 import datetime
 import shutil
 import threading
 from contextlib import asynccontextmanager
-from io import BytesIO
+from io import BytesIO, StringIO
 from pathlib import Path
 from typing import Optional
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from astropy.io import fits as astropy_fits
@@ -23,18 +25,36 @@ from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from hikari.config import HikariSettings, get_config_path, load_settings, save_settings
+from hikari.core.catalog import download_standard_stars
+from hikari.core.detection import detect_sources, match_standard_stars
+from hikari.core.fits_reader import discover_fits_files, load_fits_data, read_fits_metadata
+from hikari.core.models import (
+    AavsoObservation,
+    PhotometricFilter,
+    StandardField,
+)
+from hikari.core.runner import run_directory
+from hikari.core.transformation import (
+    _fit_transformation,
+    create_combined_field_stack,
+    determine_transformation,
+    load_standard_fields,
+)
+from hikari.output.aavso import format_aavso_csv
 from hikari.output.database import (
-    BatchJobORM,
     ObservationORM,
     RunORM,
+    TransformationJobORM,
+    TransformationStarORM,
     clear_all_data,
     create_run,
+    get_job,
     get_run,
     get_session,
-    get_job,
     init_db,
     list_jobs,
     list_observations,
@@ -42,10 +62,6 @@ from hikari.output.database import (
     list_runs,
     update_run,
 )
-from hikari.output.aavso import format_aavso_csv
-from hikari.core.models import AavsoObservation, PhotometricFilter
-from hikari.core.runner import run_directory
-from hikari.config import HikariSettings, get_config_path, load_settings, save_settings
 
 # ---------------------------------------------------------------------------
 # FastAPI app with lifespan (initialise DB on startup)
@@ -107,6 +123,18 @@ def _configured_obs_code() -> str:
             detail="AAVSO observer code is missing. Set a non-empty obs_code in hikari.toml.",
         )
     return obs_code.strip()
+
+
+def _standard_fields() -> list[StandardField]:
+    xml_path = Path(__file__).resolve().parents[2] / "docs" / "standard-fields.xml"
+    return load_standard_fields(xml_path)
+
+
+def _standard_field(name: str) -> StandardField:
+    for field in _standard_fields():
+        if field.name == name:
+            return field
+    raise HTTPException(status_code=404, detail=f"Standard field not found: {name}")
 
 
 @app.get("/", include_in_schema=False)
@@ -187,13 +215,544 @@ class CreateRunRequest(BaseModel):
     source_path: str
 
 
-# ---------------------------------------------------------------------------
-# DB dependency
-# ---------------------------------------------------------------------------
+class TransformationPreviewRequest(BaseModel):
+    source_path: str
+    field_name: str
+
+
+class TransformationJobRequest(BaseModel):
+    source_path: str
+    field_name: str
+    source_snr: Optional[float] = Field(default=None, gt=0)
+
+
+class TransformationStarSummary(BaseModel):
+    auid: str
+    published_b: float
+    published_v: float
+    instrumental_b: Optional[float]
+    instrumental_v: Optional[float]
+    b_exposure: Optional[float]
+    v_exposure: Optional[float]
+    b_saturated: bool
+    v_saturated: bool
+    included: bool
+    excluded: bool
+    x: Optional[float]
+    y: Optional[float]
+    error: Optional[str]
+
+    model_config = {"from_attributes": True}
+
+
+class TransformationJobSummary(BaseModel):
+    id: int
+    field_id: str
+    field_name: str
+    source_path: str
+    status: str
+    created_at: datetime.datetime
+    completed_at: Optional[datetime.datetime]
+    n_stars: int
+    error_message: Optional[str]
+
+    model_config = {"from_attributes": True}
+
+
+class TransformationJobDetail(TransformationJobSummary):
+    slope: Optional[float]
+    intercept: Optional[float]
+    r_squared: Optional[float]
+    residual_rms: Optional[float]
+    slope_uncertainty: Optional[float]
+    intercept_uncertainty: Optional[float]
+    warnings: list[str]
+    stars: list[TransformationStarSummary]
+
+
+class StarExclusionRequest(BaseModel):
+    excluded: bool
+
+
+class TransformationJobListItem(TransformationJobSummary):
+    pass
+
 
 def get_db():
     with get_session() as session:
         yield session
+
+
+# ---------------------------------------------------------------------------
+# Transformation endpoints
+# ---------------------------------------------------------------------------
+
+@app.get("/api/transformation/fields")
+def api_transformation_fields():
+    """List AAVSO standard fields from the bundled XML."""
+    return [field.model_dump(mode="json") for field in _standard_fields()]
+
+
+@app.post("/api/transformation/preview")
+def api_transformation_preview(payload: TransformationPreviewRequest):
+    """Validate files and return proposed object/filter/exposure groups."""
+    source_path = str(Path(payload.source_path.strip()).expanduser())
+    try:
+        files = discover_fits_files(source_path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    groups: dict[tuple[str, PhotometricFilter, float], list[Path]] = {}
+    invalid: list[dict[str, str]] = []
+    for file_path in files:
+        try:
+            metadata = read_fits_metadata(file_path)
+            key = (metadata.object_name, metadata.filter, metadata.exposure_time)
+            groups.setdefault(key, []).append(file_path)
+        except Exception as exc:
+            invalid.append({"file": str(file_path), "error": str(exc)})
+
+    field = _standard_field(payload.field_name)
+    summaries = [
+        {
+            "object_name": object_name,
+            "filter": filter_band.value,
+            "exposure_time": exposure,
+            "file_count": len(group),
+            "files": [str(path) for path in group],
+            "selected": object_name == field.name
+            and filter_band in (PhotometricFilter.B, PhotometricFilter.V),
+        }
+        for (object_name, filter_band, exposure), group in sorted(
+            groups.items(), key=lambda item: item[0]
+        )
+    ]
+    return {
+        "field": field.model_dump(mode="json"),
+        "groups": summaries,
+        "invalid_headers": invalid,
+    }
+
+
+def _process_transformation_job(
+    job_id: int,
+    field_name: str,
+    source_path: str,
+    source_snr: float,
+) -> None:
+    """Background worker that determines coefficients and persists results."""
+    try:
+        settings = load_settings()
+        field = _standard_field(field_name)
+        files = discover_fits_files(source_path)
+        result = determine_transformation(
+            field,
+            files,
+            linear_limit=settings.linear_limit,
+            aperture_radius=settings.aperture_radius,
+            sky_inner_radius=settings.sky_inner_radius,
+            sky_outer_radius=settings.sky_outer_radius,
+            fwhm=settings.fwhm,
+            source_snr=source_snr,
+            cache_dir=settings.resolved_cache_dir,
+            output_dir=settings.output_dir,
+        )
+        with get_session() as db:
+            job = db.get(TransformationJobORM, job_id)
+            if job is None:
+                return
+            job.status = "complete"
+            job.completed_at = datetime.datetime.utcnow()
+            job.slope = result.fit.slope
+            job.intercept = result.fit.intercept
+            job.r_squared = result.fit.r_squared
+            job.residual_rms = result.fit.residual_rms
+            job.n_stars = result.fit.n_stars
+            job.slope_uncertainty = result.fit.slope_uncertainty
+            job.intercept_uncertainty = result.fit.intercept_uncertainty
+            job.warnings = result.warnings
+            job.stack_paths = [str(path) for path in result.stack_paths]
+            job.combined_stack_path = (
+                str(result.combined_stack_path)
+                if result.combined_stack_path is not None
+                else None
+            )
+            for star in result.stars:
+                db.add(
+                    TransformationStarORM(
+                        job_id=job.id,
+                        auid=star.auid,
+                        published_b=star.published_b,
+                        published_v=star.published_v,
+                        instrumental_b=star.instrumental_b,
+                        instrumental_v=star.instrumental_v,
+                        b_exposure=star.b_exposure,
+                        v_exposure=star.v_exposure,
+                        b_saturated=star.b_saturated,
+                        v_saturated=star.v_saturated,
+                        included=star.included,
+                        excluded=star.excluded,
+                        x=star.x,
+                        y=star.y,
+                        error=star.error,
+                    )
+                )
+    except Exception as exc:
+        logger.exception("Transformation job {} failed", job_id)
+        with get_session() as db:
+            job = db.get(TransformationJobORM, job_id)
+            if job is not None:
+                job.status = "failed"
+                job.completed_at = datetime.datetime.utcnow()
+                job.error_message = str(exc)
+
+
+@app.post("/api/transformation/jobs", response_model=TransformationJobSummary)
+def api_create_transformation_job(
+    payload: TransformationJobRequest,
+    db: Session = Depends(get_db),
+):
+    """Create and start a standard-field transformation job."""
+    field = _standard_field(payload.field_name)
+    source_path = str(Path(payload.source_path.strip()).expanduser())
+    if not Path(source_path).exists():
+        raise HTTPException(status_code=400, detail=f"Path does not exist: {source_path}")
+
+    settings = load_settings()
+    source_snr = (
+        payload.source_snr
+        if payload.source_snr is not None
+        else settings.source_snr
+    )
+    job_settings = settings.model_dump(mode="json")
+    job_settings["source_snr"] = source_snr
+    job = TransformationJobORM(
+        field_id=field.field_id,
+        field_name=field.name,
+        source_path=source_path,
+        status="pending",
+        settings=job_settings,
+    )
+    db.add(job)
+    db.flush()
+    job_id = job.id
+
+    thread = threading.Thread(
+        target=_process_transformation_job,
+        args=(job_id, field.name, source_path, source_snr),
+        daemon=True,
+        name=f"hikari-transformation-{job_id}",
+    )
+    thread.start()
+    return TransformationJobSummary(
+        id=job.id,
+        field_id=job.field_id,
+        field_name=job.field_name,
+        source_path=job.source_path,
+        status=job.status,
+        created_at=job.created_at,
+        completed_at=job.completed_at,
+        n_stars=0,
+        error_message=job.error_message,
+    )
+
+
+@app.get("/api/transformation/jobs", response_model=list[TransformationJobListItem])
+def api_list_transformation_jobs(
+    limit: int = 50,
+    db: Session = Depends(get_db),
+):
+    """List recent transformation jobs."""
+    jobs = (
+        db.query(TransformationJobORM)
+        .order_by(TransformationJobORM.created_at.desc())
+        .limit(limit)
+        .all()
+    )
+    return [
+        TransformationJobListItem(
+            id=job.id,
+            field_id=job.field_id,
+            field_name=job.field_name,
+            source_path=job.source_path,
+            status=job.status,
+            created_at=job.created_at,
+            completed_at=job.completed_at,
+            n_stars=job.n_stars or 0,
+            error_message=job.error_message,
+        )
+        for job in jobs
+    ]
+
+
+@app.get("/api/transformation/jobs/{job_id}", response_model=TransformationJobDetail)
+def api_get_transformation_job(job_id: int, db: Session = Depends(get_db)):
+    job = db.get(TransformationJobORM, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Transformation job not found")
+    return TransformationJobDetail(
+        id=job.id,
+        field_id=job.field_id,
+        field_name=job.field_name,
+        source_path=job.source_path,
+        status=job.status,
+        created_at=job.created_at,
+        completed_at=job.completed_at,
+        n_stars=job.n_stars or 0,
+        error_message=job.error_message,
+        slope=job.slope,
+        intercept=job.intercept,
+        r_squared=job.r_squared,
+        residual_rms=job.residual_rms,
+        slope_uncertainty=job.slope_uncertainty,
+        intercept_uncertainty=job.intercept_uncertainty,
+        warnings=job.warnings or [],
+        stars=[TransformationStarSummary.model_validate(star) for star in job.stars],
+    )
+
+
+@app.get("/api/transformation/jobs/{job_id}/plot")
+def api_transformation_plot(job_id: int, db: Session = Depends(get_db)):
+    job = db.get(TransformationJobORM, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Transformation job not found")
+    if job.status != "complete":
+        raise HTTPException(status_code=409, detail=f"Transformation job is {job.status}")
+    _ensure_transformation_positions(job, db)
+    points = []
+    for star in job.stars:
+        if not star.included:
+            continue
+        points.append(
+            {
+                "auid": star.auid,
+                "x": star.published_b - star.published_v,
+                "y": (star.instrumental_b or 0.0) - (star.instrumental_v or 0.0),
+                "x_pixel": star.x,
+                "y_pixel": star.y,
+                "excluded": star.excluded,
+                "published_b": star.published_b,
+                "published_v": star.published_v,
+                "instrumental_b": star.instrumental_b,
+                "instrumental_v": star.instrumental_v,
+                "b_exposure": star.b_exposure,
+                "v_exposure": star.v_exposure,
+            }
+        )
+    return {
+        "fit": {
+            "slope": job.slope,
+            "intercept": job.intercept,
+            "r_squared": job.r_squared,
+            "residual_rms": job.residual_rms,
+            "n_stars": job.n_stars,
+            "slope_uncertainty": job.slope_uncertainty,
+            "intercept_uncertainty": job.intercept_uncertainty,
+        },
+        "points": points,
+    }
+
+
+@app.get(
+    "/api/transformation/jobs/{job_id}/tg-export",
+    response_class=PlainTextResponse,
+)
+def api_transformation_tg_export(job_id: int, db: Session = Depends(get_db)):
+    """Return active B/V instrumental magnitudes in TG/AIP4WIN format."""
+    job = db.get(TransformationJobORM, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Transformation job not found")
+    if job.status != "complete":
+        raise HTTPException(status_code=409, detail=f"Transformation job is {job.status}")
+
+    field = _standard_field(job.field_name)
+    standard_auids = {
+        star.auid for star in download_standard_stars(field)
+    }
+    rows: list[tuple[str, float, float]] = []
+    for star in job.stars:
+        b_magnitude = star.instrumental_b
+        v_magnitude = star.instrumental_v
+        if (
+            not star.included
+            or star.excluded
+            or star.auid not in standard_auids
+            or b_magnitude is None
+            or v_magnitude is None
+        ):
+            continue
+        rows.append((star.auid, b_magnitude, v_magnitude))
+    rows.sort(key=lambda row: row[0])
+    if not rows:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "No active measurements match the AAVSO standard-field reference list. "
+                "Rerun this transformation before exporting."
+            ),
+        )
+
+    output = StringIO(newline="")
+    writer = csv.writer(output, delimiter=";", lineterminator="\n")
+    writer.writerow(
+        (f"Target name = {field.name} at RA={field.ra} DEC={field.dec}",)
+    )
+    writer.writerow(("Filt", "B", "V"))
+    writer.writerows(
+        (auid, f"{b_magnitude:.6f}", f"{v_magnitude:.6f}")
+        for auid, b_magnitude, v_magnitude in rows
+    )
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": f'attachment; filename="hikari-transform-{job_id}-tg.csv"'
+        },
+    )
+
+
+def _ensure_transformation_positions(job: TransformationJobORM, db: Session) -> None:
+    """Populate pixel coordinates for older jobs that lack them."""
+    if all(star.x is not None and star.y is not None for star in job.stars):
+        return
+    settings = load_settings()
+    field = _standard_field(job.field_name)
+    stack_path = Path(job.combined_stack_path) if job.combined_stack_path else None
+    if stack_path is None or not stack_path.exists():
+        files = discover_fits_files(job.source_path)
+        _, stack_path = create_combined_field_stack(field, files, settings.output_dir)
+        job.combined_stack_path = str(stack_path)
+    data, wcs, _ = load_fits_data(stack_path)
+    standard_stars = download_standard_stars(
+        field,
+        cache_dir=settings.resolved_cache_dir,
+    )
+    sources = detect_sources(data, fwhm=settings.fwhm, source_snr=settings.source_snr)
+    matched = match_standard_stars(sources, wcs, standard_stars)
+    positions = {star.auid: (star.x, star.y) for star in matched}
+    for star in job.stars:
+        if star.auid in positions:
+            star.x, star.y = positions[star.auid]
+    db.flush()
+
+
+@app.patch("/api/transformation/jobs/{job_id}/stars/{auid}")
+def api_set_transformation_star_exclusion(
+    job_id: int,
+    auid: str,
+    payload: StarExclusionRequest,
+    db: Session = Depends(get_db),
+):
+    """Exclude or reinclude a star without regenerating the fit."""
+    job = db.get(TransformationJobORM, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Transformation job not found")
+    star = next((item for item in job.stars if item.auid == auid), None)
+    if star is None:
+        raise HTTPException(status_code=404, detail="Transformation star not found")
+    star.excluded = payload.excluded
+    db.flush()
+    return {"status": "updated", "auid": auid, "excluded": star.excluded}
+
+
+@app.post("/api/transformation/jobs/{job_id}/regenerate")
+def api_regenerate_transformation(job_id: int, db: Session = Depends(get_db)):
+    """Refit from usable stars that are not currently excluded."""
+    job = db.get(TransformationJobORM, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Transformation job not found")
+    usable = [
+        star
+        for star in job.stars
+        if star.included
+        and not star.excluded
+        and star.instrumental_b is not None
+        and star.instrumental_v is not None
+    ]
+    if len(usable) < 3:
+        raise HTTPException(
+            status_code=400,
+            detail="At least 3 usable, non-excluded stars are required",
+        )
+    try:
+        fit = _fit_transformation(
+            [star.published_b - star.published_v for star in usable],
+            [
+                (star.instrumental_b or 0.0) - (star.instrumental_v or 0.0)
+                for star in usable
+            ],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    job.slope = fit.slope
+    job.intercept = fit.intercept
+    job.r_squared = fit.r_squared
+    job.residual_rms = fit.residual_rms
+    job.n_stars = fit.n_stars
+    job.slope_uncertainty = fit.slope_uncertainty
+    job.intercept_uncertainty = fit.intercept_uncertainty
+    db.flush()
+    return {"status": "regenerated", "n_stars": fit.n_stars}
+
+
+@app.get("/api/transformation/jobs/{job_id}/image")
+def api_transformation_image(job_id: int, db: Session = Depends(get_db)):
+    """Render the persisted combined field stack as a PNG."""
+    job = db.get(TransformationJobORM, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Transformation job not found")
+    stack_path = Path(job.combined_stack_path) if job.combined_stack_path else None
+    if stack_path is None or not stack_path.exists():
+        settings = load_settings()
+        field = _standard_field(job.field_name)
+        files = discover_fits_files(job.source_path)
+        _, stack_path = create_combined_field_stack(
+            field,
+            files,
+            settings.output_dir,
+        )
+        job.combined_stack_path = str(stack_path)
+        db.flush()
+
+    with astropy_fits.open(stack_path) as hdul:
+        data = hdul[0].data.astype(float)
+    if data.ndim != 2:
+        raise HTTPException(status_code=422, detail="Combined stack is not a 2-D image")
+
+    height, width = data.shape
+    fig = plt.figure(figsize=(width / 100, height / 100), dpi=100)
+    ax = fig.add_axes([0, 0, 1, 1])
+    ax.imshow(
+        data,
+        norm=simple_norm(data, stretch="sqrt", percent=99.5),
+        cmap="gray",
+        origin="lower",
+    )
+    ax.axis("off")
+    buf = BytesIO()
+    try:
+        fig.savefig(buf, format="png", dpi=100)
+    finally:
+        plt.close(fig)
+    buf.seek(0)
+    return Response(content=buf.getvalue(), media_type="image/png")
+
+
+@app.delete("/api/transformation/jobs/{job_id}")
+def api_delete_transformation_job(job_id: int, db: Session = Depends(get_db)):
+    job = db.get(TransformationJobORM, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Transformation job not found")
+    stack_paths = list(job.stack_paths or [])
+    if job.combined_stack_path:
+        stack_paths.append(job.combined_stack_path)
+    for stack_path in stack_paths:
+        path = Path(stack_path)
+        if path.exists():
+            path.unlink()
+    db.delete(job)
+    db.flush()
+    return {"status": "deleted", "job_id": job_id}
 
 
 # ---------------------------------------------------------------------------
@@ -204,7 +763,6 @@ def _run_background(run_id: int, source_path: str) -> None:
     """Background thread: process a directory and update run progress in DB."""
     try:
         settings = load_settings()
-        groups_done = 0
         total_groups = 0
 
         def on_group_start(label: str, idx: int, total: int) -> None:

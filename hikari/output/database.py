@@ -33,7 +33,6 @@ from sqlalchemy.orm import (
 
 from hikari.core.models import ObservationStatus
 
-
 # ---------------------------------------------------------------------------
 # ORM base
 # ---------------------------------------------------------------------------
@@ -136,6 +135,71 @@ class ObservationORM(Base):
 
 
 # ---------------------------------------------------------------------------
+# Transformation ORM models
+# ---------------------------------------------------------------------------
+
+class TransformationJobORM(Base):
+    """A persisted standard-field transformation determination."""
+
+    __tablename__ = "transformation_jobs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    field_id: Mapped[str] = mapped_column(String(20))
+    field_name: Mapped[str] = mapped_column(String(200))
+    source_path: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime, default=datetime.datetime.utcnow
+    )
+    completed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    settings: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    slope: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    intercept: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    r_squared: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    residual_rms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    n_stars: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    slope_uncertainty: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    intercept_uncertainty: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    warnings: Mapped[Optional[list[str]]] = mapped_column(JSON, nullable=True)
+    stack_paths: Mapped[Optional[list[str]]] = mapped_column(JSON, nullable=True)
+    combined_stack_path: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    stars: Mapped[list["TransformationStarORM"]] = relationship(
+        "TransformationStarORM",
+        back_populates="job",
+        cascade="all, delete-orphan",
+    )
+
+
+class TransformationStarORM(Base):
+    """One standard star result in a transformation job."""
+
+    __tablename__ = "transformation_stars"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    job_id: Mapped[int] = mapped_column(Integer, ForeignKey("transformation_jobs.id"))
+    auid: Mapped[str] = mapped_column(String(50))
+    published_b: Mapped[float] = mapped_column(Float)
+    published_v: Mapped[float] = mapped_column(Float)
+    instrumental_b: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    instrumental_v: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    b_exposure: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    v_exposure: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    b_saturated: Mapped[bool] = mapped_column(Boolean, default=False)
+    v_saturated: Mapped[bool] = mapped_column(Boolean, default=False)
+    included: Mapped[bool] = mapped_column(Boolean, default=False)
+    excluded: Mapped[bool] = mapped_column(Boolean, default=False)
+    x: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    y: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    job: Mapped["TransformationJobORM"] = relationship(
+        "TransformationJobORM", back_populates="stars"
+    )
+
+
+# ---------------------------------------------------------------------------
 # Session management
 # ---------------------------------------------------------------------------
 
@@ -160,6 +224,35 @@ def _migrate(engine) -> None:
         run_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(runs)"))}
         if "notes" not in run_cols:
             conn.execute(text("ALTER TABLE runs ADD COLUMN notes TEXT"))
+            conn.commit()
+
+        transform_cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(transformation_jobs)"))
+        }
+        if "stack_paths" not in transform_cols:
+            conn.execute(text("ALTER TABLE transformation_jobs ADD COLUMN stack_paths JSON"))
+            conn.commit()
+        if "combined_stack_path" not in transform_cols:
+            conn.execute(
+                text("ALTER TABLE transformation_jobs ADD COLUMN combined_stack_path TEXT")
+            )
+            conn.commit()
+
+        transform_star_cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(transformation_stars)"))
+        }
+        if "excluded" not in transform_star_cols:
+            conn.execute(
+                text("ALTER TABLE transformation_stars ADD COLUMN excluded BOOLEAN DEFAULT 0")
+            )
+            conn.commit()
+        if "x" not in transform_star_cols:
+            conn.execute(text("ALTER TABLE transformation_stars ADD COLUMN x REAL"))
+            conn.commit()
+        if "y" not in transform_star_cols:
+            conn.execute(text("ALTER TABLE transformation_stars ADD COLUMN y REAL"))
             conn.commit()
 
 
@@ -255,6 +348,16 @@ def clear_all_data(session: Session) -> int:
     Returns the number of jobs deleted.
     """
     n_jobs = session.query(BatchJobORM).count()
+    for job in session.query(TransformationJobORM).all():
+        stack_paths = list(job.stack_paths or [])
+        if job.combined_stack_path:
+            stack_paths.append(job.combined_stack_path)
+        for stack_path in stack_paths:
+            path = Path(stack_path)
+            if path.exists():
+                path.unlink()
+    session.query(TransformationStarORM).delete()
+    session.query(TransformationJobORM).delete()
     session.query(ObservationORM).delete()
     session.query(BatchJobORM).delete()
     session.query(RunORM).delete()

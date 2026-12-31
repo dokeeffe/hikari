@@ -6,7 +6,6 @@ catalog stars to detected sources.
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Optional
 
 import astropy.units as u
@@ -18,8 +17,13 @@ from loguru import logger
 from photutils.detection import DAOStarFinder
 from scipy.spatial import KDTree
 
-from hikari.core.models import ComparisonStar, DetectedSource, MatchedStar, TargetStar
-
+from hikari.core.models import (
+    ComparisonStar,
+    DetectedSource,
+    MatchedStar,
+    StandardStar,
+    TargetStar,
+)
 
 # Tolerance (pixels) for matching a catalog position to a detected source
 MATCH_TOLERANCE_PX = 5.0
@@ -41,9 +45,9 @@ def detect_sources(
     source_snr:
         Detection threshold in units of the background RMS.
     """
-    bkg_sigma = mad_std(data)
+    bkg_sigma = mad_std(data, ignore_nan=True)
     finder = DAOStarFinder(fwhm=fwhm, threshold=source_snr * bkg_sigma)
-    sources_table = finder(data)
+    sources_table = finder(data, mask=np.isnan(data))
 
     if sources_table is None or len(sources_table) == 0:
         logger.warning("DAOStarFinder found no sources")
@@ -150,3 +154,38 @@ def match_catalog_stars(
         "found" if matched_targets else "NOT FOUND",
     )
     return matched_comps, matched_targets
+
+
+def match_standard_stars(
+    sources: list[DetectedSource],
+    wcs: WCS,
+    catalog_stars: list[StandardStar],
+    tolerance_px: float = MATCH_TOLERANCE_PX,
+) -> list[MatchedStar]:
+    """Match standard stars to detected sources without requiring a target."""
+    if not sources:
+        return []
+
+    source_coords = np.array([[s.x, s.y] for s in sources])
+    tree = KDTree(source_coords)
+    matched: list[MatchedStar] = []
+
+    for star in catalog_stars:
+        coord = SkyCoord(star.ra, star.dec, unit=(u.hourangle, u.deg))
+        px, py = coord.to_pixel(wcs, origin=0)
+        dist, idx = tree.query([float(px), float(py)])
+        if dist <= tolerance_px:
+            source = sources[int(idx)]
+            matched.append(
+                MatchedStar(
+                    auid=star.auid,
+                    x=source.x,
+                    y=source.y,
+                    peak_flux=source.peak_flux,
+                    ra=star.ra,
+                    dec=star.dec,
+                    published_magnitude=star.v_magnitude,
+                    published_magnitude_error=star.v_magnitude_error,
+                )
+            )
+    return matched

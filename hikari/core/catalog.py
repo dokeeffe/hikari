@@ -13,7 +13,14 @@ from typing import Optional
 import httpx
 from loguru import logger
 
-from hikari.core.models import ComparisonStar, PhotometricFilter, TargetStar, VspChart
+from hikari.core.models import (
+    ComparisonStar,
+    PhotometricFilter,
+    StandardField,
+    StandardStar,
+    TargetStar,
+    VspChart,
+)
 
 # ---------------------------------------------------------------------------
 # Cache helpers
@@ -204,6 +211,96 @@ def download_comparison_stars(
         field_of_view=field_of_view,
         comparison_stars=comp_stars,
     )
+
+
+# ---------------------------------------------------------------------------
+# AAVSO VSP API – standard stars
+# ---------------------------------------------------------------------------
+
+def download_standard_stars(
+    field: StandardField,
+    cache_dir: Optional[Path] = None,
+) -> list[StandardStar]:
+    """Download B and V photometry for the same AUIDs in a standard field."""
+    effective_cache = (cache_dir or Path.home() / ".cache" / "hikari") / "vsp"
+    cache_key = f"vsp:standard-field:{field.ra}:{field.dec}"
+    cached = _cache_get(effective_cache, cache_key)
+
+    if cached:
+        logger.debug("AAVSO standard-field cache hit for {}", field.name)
+        raw_chart = cached
+    else:
+        params = {
+            "format": "json",
+            "fov": 179,
+            "maglimit": 16.5,
+            "ra": field.ra,
+            "dec": field.dec,
+            "special": "std_field",
+        }
+        logger.debug(
+            "Requesting AAVSO standard-field chart {} with params {}",
+            VSP_BASE_URL,
+            params,
+        )
+        try:
+            resp = httpx.get(VSP_BASE_URL, params=params, timeout=30.0, follow_redirects=True)
+            logger.debug("AAVSO standard-field request returned HTTP {}", resp.status_code)
+            resp.raise_for_status()
+            raw_chart = resp.json()
+        except httpx.HTTPError as exc:
+            raise RuntimeError(
+                f"AAVSO VSP API request failed for {field.name}: {exc}"
+            ) from exc
+        _cache_set(effective_cache, cache_key, raw_chart)
+
+    raw_stars = raw_chart.get("photometry", [])
+    logger.debug(
+        "AAVSO standard-field chart for {} contains {} photometry records",
+        field.name,
+        len(raw_stars),
+    )
+    stars: list[StandardStar] = []
+    for raw_star in raw_stars:
+        bands = {band.get("band"): band for band in raw_star.get("bands", [])}
+        b_mag = _safe_float(bands.get("B", {}).get("mag"))
+        b_error = _safe_float(bands.get("B", {}).get("error"))
+        v_mag = _safe_float(bands.get("V", {}).get("mag"))
+        v_error = _safe_float(bands.get("V", {}).get("error"))
+        if b_mag is None or v_mag is None:
+            logger.debug(
+                "Skipping AAVSO standard star {}: missing B or V magnitude",
+                raw_star.get("auid", ""),
+            )
+            continue
+        star = StandardStar(
+            auid=raw_star.get("auid", ""),
+            ra=raw_star.get("ra", ""),
+            dec=raw_star.get("dec", ""),
+            b_magnitude=b_mag,
+            b_magnitude_error=b_error or 0.0,
+            v_magnitude=v_mag,
+            v_magnitude_error=v_error or 0.0,
+            field_id=field.field_id,
+            field_name=field.name,
+        )
+        stars.append(star)
+        logger.debug(
+            "AAVSO standard star {}: B={:.3f} +/- {:.3f}, V={:.3f} +/- {:.3f}",
+            star.auid,
+            star.b_magnitude,
+            star.b_magnitude_error,
+            star.v_magnitude,
+            star.v_magnitude_error,
+        )
+    if not stars:
+        raise ValueError(f"No standard stars with both B and V data for {field.name}")
+    logger.debug(
+        "Using {} AAVSO standard stars with both B and V magnitudes for {}",
+        len(stars),
+        field.name,
+    )
+    return stars
 
 
 # ---------------------------------------------------------------------------

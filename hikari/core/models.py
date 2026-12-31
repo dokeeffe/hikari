@@ -10,13 +10,13 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
-
 # ---------------------------------------------------------------------------
 # Enumerations
 # ---------------------------------------------------------------------------
 
 class PhotometricFilter(str, Enum):
     V = "V"
+    CV = "CV"
     B = "B"
     R = "R"
     I = "I"
@@ -28,7 +28,7 @@ class PhotometricFilter(str, Enum):
 FILTER_MAP: dict[str, PhotometricFilter] = {
     "PV": PhotometricFilter.V,
     "PB": PhotometricFilter.B,
-    "LUM": PhotometricFilter.V,
+    "LUM": PhotometricFilter.CV,
     "V": PhotometricFilter.V,
     "B": PhotometricFilter.B,
     "R": PhotometricFilter.R,
@@ -76,6 +76,87 @@ class VspChart(BaseModel):
     dec: str
     field_of_view: float        # arcminutes
     comparison_stars: list[ComparisonStar] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Transformation / standard-field models
+# ---------------------------------------------------------------------------
+
+class StandardField(BaseModel):
+    """An AAVSO standard field from standard-fields.xml."""
+
+    field_id: str
+    name: str
+    ra: float
+    dec: float
+    field_of_view: float
+    star_count: int
+
+
+class StandardStar(BaseModel):
+    """A standard star with published B and V photometry."""
+
+    auid: str
+    ra: str
+    dec: str
+    b_magnitude: float
+    b_magnitude_error: float
+    v_magnitude: float
+    v_magnitude_error: float
+    field_id: str
+    field_name: str
+
+
+class TransformationFit(BaseModel):
+    """Ordinary least-squares fit of measured b-v versus true B-V."""
+
+    slope: float
+    intercept: float
+    r_squared: float
+    residual_rms: float
+    n_stars: int
+    slope_uncertainty: float
+    intercept_uncertainty: float
+
+
+class TransformationStarResult(BaseModel):
+    """One standard star's usable B/V measurements."""
+
+    auid: str
+    published_b: float
+    published_v: float
+    instrumental_b: Optional[float] = None
+    instrumental_v: Optional[float] = None
+    b_exposure: Optional[float] = None
+    v_exposure: Optional[float] = None
+    b_saturated: bool = False
+    v_saturated: bool = False
+    included: bool = False
+    excluded: bool = False
+    x: Optional[float] = None
+    y: Optional[float] = None
+    error: Optional[str] = None
+
+    @property
+    def true_b_minus_v(self) -> float:
+        return self.published_b - self.published_v
+
+    @property
+    def measured_b_minus_v(self) -> Optional[float]:
+        if self.instrumental_b is None or self.instrumental_v is None:
+            return None
+        return self.instrumental_b - self.instrumental_v
+
+
+class TransformationResult(BaseModel):
+    """Complete transformation-coefficient determination."""
+
+    field_name: str
+    fit: TransformationFit
+    stars: list[TransformationStarResult]
+    warnings: list[str] = Field(default_factory=list)
+    stack_paths: list[Path] = Field(default_factory=list)
+    combined_stack_path: Optional[Path] = None
 
 
 # ---------------------------------------------------------------------------

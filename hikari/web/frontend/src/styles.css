@@ -93,6 +93,27 @@
     .run-item .run-path { font-family: monospace; font-size: 0.78rem; color: var(--text); margin-bottom: 4px; word-break: break-all; }
     .run-item .run-meta { font-size: 0.78rem; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; }
 
+    #transform-page { flex: 1; min-height: 0; overflow-y: auto; }
+
+    .transform-job-item {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 3px;
+      padding: 9px 10px;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--bg);
+      color: var(--text);
+      cursor: pointer;
+      margin-bottom: 6px;
+      text-align: left;
+    }
+    .transform-job-item:hover,
+    .transform-job-item.active { border-color: var(--accent); background: #21262d; }
+    .transform-job-item span { color: var(--muted); font-size: 0.72rem; }
+
     /* ── Badge ── */
     .badge {
       display: inline-block;

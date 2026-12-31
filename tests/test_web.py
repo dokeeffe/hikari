@@ -86,6 +86,245 @@ def test_run_job_summary_separates_accepted_rejected_and_failed(monkeypatch):
     assert summary.n_failed == 1
 
 
+def test_transformation_plot_includes_hover_details():
+    star = SimpleNamespace(
+        auid="000-BFX-117",
+        included=True,
+        published_b=12.3,
+        published_v=11.8,
+        instrumental_b=10.1,
+        instrumental_v=9.5,
+        b_exposure=60.0,
+        v_exposure=20.0,
+        x=100.0,
+        y=200.0,
+        excluded=False,
+    )
+    job = SimpleNamespace(
+        status="complete",
+        stars=[star],
+        slope=1.0,
+        intercept=0.0,
+        r_squared=1.0,
+        residual_rms=0.0,
+        n_stars=1,
+        slope_uncertainty=0.1,
+        intercept_uncertainty=0.1,
+    )
+    db = SimpleNamespace(get=lambda model, job_id: job)
+
+    plot = web_app.api_transformation_plot(1, db=db)
+
+    assert plot["points"][0]["published_b"] == 12.3
+    assert plot["points"][0]["instrumental_v"] == 9.5
+    assert plot["points"][0]["b_exposure"] == 60.0
+    assert plot["points"][0]["x_pixel"] == 100.0
+
+
+@pytest.mark.parametrize(("source_snr", "expected_snr"), [(5.0, 5.0), (None, 2.0)])
+def test_transformation_job_uses_override_or_configured_source_snr(
+    tmp_path, monkeypatch, source_snr, expected_snr
+):
+    field = SimpleNamespace(field_id="3002", name="SA92")
+    settings = HikariSettings(source_snr=2.0)
+    thread_call = {}
+
+    class FakeThread:
+        def __init__(self, *, target, args, daemon, name):
+            thread_call["args"] = args
+
+        def start(self):
+            pass
+
+    class FakeSession:
+        def add(self, job):
+            self.job = job
+
+        def flush(self):
+            self.job.id = 7
+            self.job.created_at = datetime.datetime.now()
+
+    db = FakeSession()
+    monkeypatch.setattr(web_app, "_standard_field", lambda name: field)
+    monkeypatch.setattr(web_app, "load_settings", lambda: settings)
+    monkeypatch.setattr(web_app.threading, "Thread", FakeThread)
+
+    job = web_app.api_create_transformation_job(
+        web_app.TransformationJobRequest(
+            source_path=str(tmp_path),
+            field_name="SA92",
+            source_snr=source_snr,
+        ),
+        db=db,
+    )
+
+    assert job.id == 7
+    assert thread_call["args"] == (7, "SA92", str(tmp_path), expected_snr)
+    assert db.job.settings["source_snr"] == expected_snr
+
+
+def test_transformation_job_detail_reports_fit_star_count():
+    job = SimpleNamespace(
+        id=1,
+        field_id="1001",
+        field_name="NGC 1252",
+        source_path="/fits",
+        status="complete",
+        created_at=datetime.datetime.now(),
+        completed_at=datetime.datetime.now(),
+        n_stars=13,
+        stars=[
+            SimpleNamespace(
+                auid="000-BFX-117",
+                published_b=12.3,
+                published_v=11.8,
+                instrumental_b=10.1,
+                instrumental_v=9.5,
+                b_exposure=60.0,
+                v_exposure=20.0,
+                b_saturated=False,
+                v_saturated=False,
+                included=True,
+                excluded=False,
+                x=100.0,
+                y=200.0,
+                error=None,
+            )
+        ],
+        error_message=None,
+        slope=1.0,
+        intercept=0.0,
+        r_squared=1.0,
+        residual_rms=0.0,
+        slope_uncertainty=0.1,
+        intercept_uncertainty=0.1,
+        warnings=[],
+    )
+    db = SimpleNamespace(get=lambda model, job_id: job)
+
+    detail = web_app.api_get_transformation_job(1, db=db)
+
+    assert detail.n_stars == 13
+
+
+def test_transformation_tg_export_contains_active_instrumental_magnitudes(monkeypatch):
+    stars = [
+        SimpleNamespace(
+            auid="000-BFX-117",
+            included=True,
+            excluded=False,
+            instrumental_b=10.12345678,
+            instrumental_v=9.76543210,
+        ),
+        SimpleNamespace(
+            auid="000-BFX-118",
+            included=True,
+            excluded=True,
+            instrumental_b=11.0,
+            instrumental_v=10.0,
+        ),
+        SimpleNamespace(
+            auid="000-BFX-119",
+            included=False,
+            excluded=False,
+            instrumental_b=12.0,
+            instrumental_v=11.0,
+        ),
+        SimpleNamespace(
+            auid="000-BFX-120",
+            included=True,
+            excluded=False,
+            instrumental_b=12.0,
+            instrumental_v=11.0,
+        ),
+    ]
+    job = SimpleNamespace(status="complete", field_name="SA92", stars=stars)
+    db = SimpleNamespace(get=lambda model, job_id: job)
+    field = SimpleNamespace(name="SA92", ra=13.814583, dec=0.790556)
+    monkeypatch.setattr(web_app, "_standard_field", lambda name: field)
+    monkeypatch.setattr(
+        web_app,
+        "download_standard_stars",
+        lambda standard_field: [SimpleNamespace(auid="000-BFX-117")],
+    )
+
+    response = web_app.api_transformation_tg_export(1, db=db)
+
+    assert response.media_type == "text/csv"
+    assert response.headers["content-disposition"].endswith(
+        'filename="hikari-transform-1-tg.csv"'
+    )
+    assert response.body.decode() == (
+        "Target name = SA92 at RA=13.814583 DEC=0.790556\n"
+        "Filt;B;V\n"
+        "000-BFX-117;10.123457;9.765432\n"
+    )
+
+
+def test_transformation_tg_export_rejects_ids_not_in_standard_field(monkeypatch):
+    job = SimpleNamespace(
+        status="complete",
+        field_name="SA92",
+        stars=[
+            SimpleNamespace(
+                auid="000-BFX-118",
+                included=True,
+                excluded=False,
+                instrumental_b=10.1,
+                instrumental_v=9.5,
+            )
+        ],
+    )
+    db = SimpleNamespace(get=lambda model, job_id: job)
+    monkeypatch.setattr(
+        web_app,
+        "_standard_field",
+        lambda name: SimpleNamespace(name="SA92", ra=13.814583, dec=0.790556),
+    )
+    monkeypatch.setattr(
+        web_app,
+        "download_standard_stars",
+        lambda field: [SimpleNamespace(auid="000-BLJ-964")],
+    )
+
+    with pytest.raises(HTTPException, match="Rerun this transformation") as exc:
+        web_app.api_transformation_tg_export(1, db=db)
+
+    assert exc.value.status_code == 400
+
+
+def test_regenerate_transformation_excludes_selected_star():
+    stars = [
+        SimpleNamespace(
+            auid=f"star-{index}",
+            included=True,
+            excluded=index == 0,
+            published_b=12.0 + index,
+            published_v=11.0,
+            instrumental_b=10.0 + index,
+            instrumental_v=9.0,
+        )
+        for index in range(4)
+    ]
+    job = SimpleNamespace(
+        stars=stars,
+        slope=None,
+        intercept=None,
+        r_squared=None,
+        residual_rms=None,
+        n_stars=None,
+        slope_uncertainty=None,
+        intercept_uncertainty=None,
+    )
+    db = SimpleNamespace(get=lambda model, job_id: job, flush=lambda: None)
+
+    response = web_app.api_regenerate_transformation(1, db=db)
+
+    assert response["n_stars"] == 3
+    assert job.n_stars == 3
+    assert job.slope == 1.0
+
+
 @pytest.mark.parametrize("obs_code", [None, "", "   "])
 def test_configured_obs_code_requires_non_empty_value(monkeypatch, obs_code):
     monkeypatch.setattr(

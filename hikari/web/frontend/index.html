@@ -14,6 +14,7 @@
   <span>Variable Star Photometry</span>
   <div class="header-actions">
     <button id="runs-nav" class="primary" onclick="showRuns()">Runs</button>
+    <button id="transform-nav" onclick="showTransform()">Transform</button>
     <button id="settings-nav" onclick="showSettings()">Settings</button>
   </div>
 </header>
@@ -99,6 +100,30 @@
   </div>
 </main>
 
+<section id="transform-page" style="display:none">
+  <div class="panel" style="margin:16px">
+    <div class="panel-header">Transformation coefficients</div>
+    <div style="display:grid; grid-template-columns:240px 1fr; gap:16px; padding:16px">
+      <div>
+        <div class="panel-header" style="margin-bottom:8px">Previous jobs</div>
+        <div id="transform-job-list"></div>
+      </div>
+      <div>
+        <label for="transform-field">Standard field</label>
+        <select id="transform-field" style="margin:0 12px 12px 0"></select>
+        <label for="transform-path">FITS folder</label>
+        <input id="transform-path" type="text" placeholder="/path/to/standard-field/fits" />
+        <label for="transform-source-snr">Source detection threshold (sigma)</label>
+        <input id="transform-source-snr" type="number" min="0" step="any" />
+        <div class="path-help">Defaults to the current source_snr setting; this override applies only to this transform.</div>
+        <button class="primary" onclick="previewTransform()">Preview files</button>
+        <div id="transform-preview" style="margin-top:16px"></div>
+        <div id="transform-result" style="margin-top:16px"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section id="settings-page" style="display:none">
   <div id="settings-panel" class="panel">
     <div class="panel-header">Hikari settings</div>
@@ -143,5 +168,6 @@
 
 <div id="toast"></div>
 <script type="module" src="/src/main.ts"></script>
+<script type="module" src="/src/transform.ts"></script>
 </body>
 </html>

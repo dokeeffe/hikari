@@ -349,16 +349,29 @@ uv run mypy hikari/
 
 ---
 
-## Coming Soon
+## Transformation Coefficients
 
-### Transformation Coefficients
+The dashboard's **Transform** page determines first-order colour transformation
+coefficients from AAVSO standard-field observations. Select a standard field,
+choose a folder containing B and V FITS files, preview the filter/exposure
+groups, and start a transformation job. The source-detection threshold
+defaults to the configured `source_snr` and can be overridden for an
+individual transformation without changing the saved setting.
 
-Hikari currently reports **instrumental (untransformed) magnitudes**. Planned work:
-- Accept first-order transformation coefficients (e.g. Tv, Tbv) in `hikari.toml`
-- Apply standard AAVSO/Henden transformation equations before writing the AAVSO CSV
-- Report both raw and transformed magnitude in the database
+Hikari aligns and sigma-clipped stacks each group, uses the existing source
+detection and aperture photometry functions, chooses the longest unsaturated
+exposure for each standard star, and fits:
 
-Until then, note any significant colour response differences in `observer_notes`.
+```text
+measured b-v = slope × (published B-V) + intercept
+```
+
+The fit and per-star measurements are persisted in the database and can be
+exported as a TG/AIP4WIN semicolon-delimited file for use with AAVSO Transform
+Generator. The export contains the active stars' B and V instrumental
+magnitudes used by the plots. Applying determined coefficients to
+variable-star output remains separate work; Hikari currently reports
+instrumental (untransformed) magnitudes in AAVSO CSV files.
 
 ---
 

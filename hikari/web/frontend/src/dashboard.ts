@@ -19,8 +19,10 @@ export const lastFolderKey = 'hikari.lastFitsFolder';
 export function showRuns(): void {
     element('dashboard-main').style.display = '';
     element('settings-page').style.display = 'none';
+    element('transform-page').style.display = 'none';
     element('runs-nav').classList.add('primary');
     element('settings-nav').classList.remove('primary');
+    element('transform-nav').classList.remove('primary');
     loadRuns();
   }
 
@@ -28,8 +30,10 @@ export async function showSettings(): Promise<void> {
     stopPolling();
     element('dashboard-main').style.display = 'none';
     element('settings-page').style.display = 'block';
+    element('transform-page').style.display = 'none';
     element('runs-nav').classList.remove('primary');
     element('settings-nav').classList.add('primary');
+    element('transform-nav').classList.remove('primary');
     await loadSettingsForm();
   }
 
